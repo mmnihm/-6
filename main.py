@@ -98,6 +98,49 @@ TELEGRAM_SEND_METHODS = frozenset({
 })
 telegram_send_lock = asyncio.Lock()
 last_telegram_send_at = 0.0
+# Telegram sometimes answers 429 with waits measured in hours (observed 30k+ s
+# after a burst). Sleeping on that inside a handler blocks the whole delivery
+# for the rest of the day, so only short waits are retried inline; anything
+# longer trips a shared pause and fails fast with a member-friendly message.
+TELEGRAM_FLOOD_RETRY_LIMIT = 30
+TELEGRAM_FLOOD_PAUSE_CAP = 1800
+telegram_flood_until = 0.0
+
+
+class TelegramFloodWait(RuntimeError):
+    """Raised when Telegram rate limits us longer than we are willing to wait."""
+
+    def __init__(self, method, retry_after):
+        self.method = str(method or "")
+        try:
+            self.retry_after = max(0, int(retry_after))
+        except (TypeError, ValueError):
+            self.retry_after = 0
+        minutes = max(1, int((self.retry_after + 59) // 60)) if self.retry_after else 1
+        super().__init__(
+            f"Telegram {self.method} 触发限流，需等待约 {minutes} 分钟"
+        )
+
+
+def telegram_flood_wait_remaining():
+    """Seconds left in the shared pause, 0 when sends may resume."""
+    remaining = telegram_flood_until - time.monotonic()
+    return int(remaining) if remaining > 0 else 0
+
+
+def arm_telegram_flood_pause(retry_after):
+    """Keep every outgoing send quiet after a long 429/420."""
+    global telegram_flood_until
+    try:
+        delay = max(0, int(retry_after))
+    except (TypeError, ValueError):
+        delay = 0
+    if not delay:
+        return 0
+    until = time.monotonic() + min(delay, TELEGRAM_FLOOD_PAUSE_CAP)
+    if until > telegram_flood_until:
+        telegram_flood_until = until
+    return min(delay, TELEGRAM_FLOOD_PAUSE_CAP)
 cangku_backup_in_progress = set()
 backup_retry_manual_requested = False
 backup_worker_running = False
@@ -737,6 +780,10 @@ async def render_announce_admin(message, notice=""):
 async def wait_telegram_send_slot():
     """Space out outgoing sends so bursts never reach Telegram back to back."""
     global last_telegram_send_at
+    paused = telegram_flood_wait_remaining()
+    if paused:
+        # A long limit is already known; sending now would only extend it.
+        raise TelegramFloodWait("send", paused)
     async with telegram_send_lock:
         now = time.monotonic()
         delay = TELEGRAM_SEND_MIN_INTERVAL - (now - last_telegram_send_at)
@@ -760,7 +807,9 @@ async def telegram_bot_api(method: str, payload: dict, timeout=None):
     # Telegram explicitly tells us when a 429 may be retried. Retry both copy
     # and forward operations so backup jobs survive rate limits.
     retry_copy = method in ("copyMessage", "copyMessages", "forwardMessage", "forwardMessages")
-    max_attempts = 6 if retry_copy else 1
+    # Any send or edit can be rate limited; short waits are cheap to retry inline.
+    retryable = retry_copy or method.startswith(("send", "copy", "forward", "editMessage"))
+    max_attempts = 6 if retryable else 1
     for attempt in range(max_attempts):
         try:
             async with session.post(url, json=payload, timeout=timeout) as response:
@@ -776,21 +825,36 @@ async def telegram_bot_api(method: str, payload: dict, timeout=None):
 
         error_code = data.get("error_code", "unknown") if isinstance(data, dict) else "unknown"
         description = data.get("description", "invalid API response") if isinstance(data, dict) else "invalid API response"
-        if retry_copy and str(error_code) == "429" and attempt < max_attempts - 1:
+        if "message is not modified" in str(description).lower():
+            # Editing with identical text/markup is a no-op, not a failure: the
+            # user already sees the intended screen.
+            return None
+        if str(error_code) in ("429", "420"):
             parameters = data.get("parameters") if isinstance(data, dict) else None
-            retry_after = parameters.get("retry_after", 1) if isinstance(parameters, dict) else 1
+            retry_after = parameters.get("retry_after", 0) if isinstance(parameters, dict) else 0
             try:
                 delay = max(1, int(retry_after))
             except (TypeError, ValueError):
                 delay = 1
+            if delay <= TELEGRAM_FLOOD_RETRY_LIMIT and attempt < max_attempts - 1:
+                log.warning(
+                    "Telegram %s rate limited; retrying in %ss (attempt %s/%s)",
+                    method, delay, attempt + 1, max_attempts - 1,
+                )
+                await asyncio.sleep(delay)
+                continue
+            # Long waits: do not sleep inside the handler. Trip a shared pause
+            # and let the caller report "try again later" and keep the item pending.
+            pause = arm_telegram_flood_pause(delay)
             log.warning(
-                "Telegram %s rate limited; retrying in %ss (attempt %s/%s)",
-                method, delay, attempt + 1, max_attempts - 1,
+                "Telegram %s rate limited for %ss; pausing sends for %ss",
+                method, delay, pause,
             )
-            await asyncio.sleep(delay)
-            continue
+            raise TelegramFloodWait(method, delay)
 
         raise RuntimeError(f"Telegram {method} failed ({error_code}): {description}")
+
+    raise RuntimeError(f"Telegram {method} rate limited after {max_attempts} attempts")
 
 
 def folder_storage_caption(category: str) -> str:
@@ -920,8 +984,13 @@ async def probe_user_reach(user_id):
             await app.send_chat_action(user_id, ChatAction.TYPING)
             return "ok"
         except FloodWait as exc:
-            await asyncio.sleep(int(getattr(exc, "value", 5) or 5) + 1)
-            continue
+            wait_seconds = int(getattr(exc, "value", 5) or 5)
+            arm_telegram_flood_pause(wait_seconds)
+            log.warning(
+                "Reach probe paused by Telegram flood wait: user=%s wait=%ss",
+                user_id, wait_seconds,
+            )
+            return "unknown"
         except Exception as exc:
             status = classify_reach_error(exc)
             if status != "unknown":
@@ -2482,7 +2551,13 @@ async def resume_pending_deletions(client):
 def humanize_delivery_error(exc):
     """Turn a raw Telegram/DB error into a short, member-friendly reason."""
     text = str(exc or "").lower()
-    if any(k in text for k in ("429", "floodwait", "too many requests", "retry_after")):
+    if any(k in text for k in ("429", "420", "floodwait", "too many requests", "retry_after", "rate limited", "限流")):
+        minutes = 0
+        remaining = telegram_flood_wait_remaining()
+        if remaining:
+            minutes = max(1, (remaining + 59) // 60)
+        if minutes:
+            return f"机器人发送太频繁，被 Telegram 限流，约 {minutes} 分钟后再试。"
         return "发送太频繁，请稍等几分钟后再试。"
     if any(k in text for k in ("forbidden", "blocked", "deactivated", "chat not found", "user is deactivated", "can't initiate")):
         return "暂时联系不到该用户：可能已屏蔽机器人或没开启私聊，请提醒用户先打开机器人对话。"
@@ -2585,6 +2660,15 @@ async def send_catalog_file(client, user_id, file_key, return_message_id=False,
             log.info(
                 "Delivered catalog file from %s storage: file=%s user=%s",
                 source_name, file_key, user_id,
+            )
+            break
+        except TelegramFloodWait as exc:
+            # Rate limits apply to every source equally: stop instead of
+            # burning the remaining candidates.
+            last_error = exc
+            log.warning(
+                "Catalog source rate limited; stopping source fallback: file=%s error=%s",
+                file_key, str(exc)[:180],
             )
             break
         except Exception as exc:
@@ -2814,6 +2898,7 @@ async def send_catalog_batch(
 
         delivered = False
         album_error = None
+        album_flooded = False
         if is_album and str(unit[0][1]["album_group_id"]) not in invalid_album_groups:
             album_records = [entry[2] for entry in unit]
             album_candidates = []
@@ -2877,6 +2962,16 @@ async def send_catalog_batch(
                             source_name, user_id, len(unit),
                         )
                         break
+                except TelegramFloodWait as exc:
+                    # Every source shares the same rate limit; stop retrying.
+                    album_error = exc
+                    album_flooded = True
+                    log.warning(
+                        "Catalog album source rate limited; stopping source fallback: "
+                        "user=%s source=%s count=%s error=%s",
+                        user_id, source_name, len(unit), str(exc)[:180],
+                    )
+                    break
                 except Exception as exc:
                     album_error = exc
                     log.warning(
@@ -2917,6 +3012,23 @@ async def send_catalog_batch(
             continue
 
         unit_keys = [entry[1]["file_key"] for entry in unit]
+        if album_flooded and not delivered:
+            # Telegram is rate limiting us: this is not a broken resource, so it
+            # must not consume one of the retry attempts. Stop the batch and let
+            # the member retry once the limit clears.
+            try:
+                await db.finish_delivery_audit(
+                    audit_id, "pending", error=str(album_error or "Telegram 限流")
+                )
+            except Exception:
+                log.exception("Could not finalize rate-limited album audit: user=%s", user_id)
+            failed += len(unit)
+            log.warning(
+                "Album delivery paused by Telegram rate limit: user=%s group=%s count=%s",
+                user_id, unit[0][1]["album_group_id"], len(unit),
+            )
+            await flush_batch_writes()
+            return sent, failed, skipped, already, next_offset, last_sent_message_id
         attempts = await db.record_delivery_failure(
             user_id, unit_keys, share_key,
             str(album_error)[:220] if is_album else "",
@@ -3399,6 +3511,7 @@ async def run_broadcast(client, admin_id, status):
     failed = 0
     total = len(target_ids)
     await status.edit_text(f"⏳ 正在广播：0/{total}")
+    flooded = False
     for index, target_id in enumerate(target_ids, 1):
         try:
             while True:
@@ -3418,10 +3531,23 @@ async def run_broadcast(client, admin_id, status):
                     sent += 1
                     break
                 except FloodWait as exc:
-                    await asyncio.sleep(max(1, int(exc.value)))
+                    wait = max(1, int(getattr(exc, "value", 1) or 1))
+                    if wait > TELEGRAM_FLOOD_RETRY_LIMIT:
+                        # Sleeping for hours would freeze the whole broadcast;
+                        # stop it and report instead.
+                        arm_telegram_flood_pause(wait)
+                        log.warning(
+                            "Broadcast paused by Telegram flood wait: admin=%s wait=%ss",
+                            admin_id, wait,
+                        )
+                        flooded = True
+                        break
+                    await asyncio.sleep(wait)
         except Exception:
             failed += 1
             log.warning("Broadcast delivery failed: admin=%s user=%s", admin_id, target_id, exc_info=True)
+        if flooded:
+            break
         if index % 25 == 0 or index == total:
             try:
                 await status.edit_text(
@@ -3432,6 +3558,14 @@ async def run_broadcast(client, admin_id, status):
                 pass
         await asyncio.sleep(0.08)
     pending_broadcasts.pop(int(admin_id), None)
+    if flooded:
+        minutes = max(1, (telegram_flood_wait_remaining() + 59) // 60)
+        await status.edit_text(
+            f"⚠️ 广播已暂停：Telegram 限流，约 {minutes} 分钟后可重试\n\n"
+            f"👥 目标用户：{total}\n📨 本次成功：{sent}\n"
+            "剩余用户没有发送，内容仍保留在待发送状态。"
+        )
+        return
     await status.edit_text(
         f"✅ 广播完成\n\n👥 目标用户：{total}\n"
         f"📨 发送成功：{sent}\n⚠️ 发送失败：{failed}\n\n"
@@ -6381,6 +6515,17 @@ async def user_catalog_callback_handler(client, query):
         await query.answer("无法识别用户或消息，请重新打开机器人。", show_alert=True)
         return
 
+    # While Telegram has us rate limited, telling the member now is better than
+    # a batch that silently fails; the callback answer is not itself limited.
+    paused = telegram_flood_wait_remaining()
+    if paused and len(action) > 1 and action[1] in ("getfolder", "random", "random_again"):
+        minutes = max(1, (paused + 59) // 60)
+        await query.answer(
+            f"⏳ 机器人正被 Telegram 限流，约 {minutes} 分钟后可继续领取。",
+            show_alert=True,
+        )
+        return
+
     if action[1] == "getfolder":
         # Apply a per-user cooldown across all folders, not just one folder.
         # This prevents rapid repeated taps from starting consecutive batches.
@@ -6808,9 +6953,17 @@ async def user_catalog_callback_handler(client, query):
     if action[1] in ("folder", "folderkey", "folderresume") and len(action) >= 3:
         try:
             if action[1] == "folderkey":
-                category_row = await db.get_category_by_share_key(str(action[2]))
-                if not category_row:
+                # get_category_by_share_key returns only name/file_count, while
+                # the detail view needs the full summary row (category, sizes...).
+                category_ref = await db.get_category_by_share_key(str(action[2]))
+                if not category_ref:
                     raise IndexError("folder no longer exists")
+                category_rows = await db.list_categories(
+                    category=str(category_ref["name"])
+                )
+                if not category_rows:
+                    raise IndexError("folder summary no longer exists")
+                category_row = dict(category_rows[0])
                 index = -1
             else:
                 index = int(action[2])
