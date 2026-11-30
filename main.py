@@ -137,10 +137,39 @@ def arm_telegram_flood_pause(retry_after):
         delay = 0
     if not delay:
         return 0
-    until = time.monotonic() + min(delay, TELEGRAM_FLOOD_PAUSE_CAP)
+    pause = min(delay, TELEGRAM_FLOOD_PAUSE_CAP)
+    until = time.monotonic() + pause
     if until > telegram_flood_until:
         telegram_flood_until = until
-    return min(delay, TELEGRAM_FLOOD_PAUSE_CAP)
+    # Persist across restarts: a redeploy must not immediately hit the same
+    # limit again and extend it further.
+    try:
+        spawn_background(
+            "flood-pause-persist",
+            db.set_setting("telegram_flood_until_epoch", str(int(time.time() + pause))),
+        )
+    except Exception:
+        log.debug("Could not persist Telegram flood pause", exc_info=True)
+    return pause
+
+
+async def load_telegram_flood_pause():
+    """Restore a pending Telegram rate-limit window after a restart."""
+    global telegram_flood_until
+    try:
+        raw = await db.get_setting("telegram_flood_until_epoch")
+        until_epoch = int(float(raw or 0))
+    except Exception:
+        log.debug("Could not read persisted Telegram flood pause", exc_info=True)
+        return
+    remaining = until_epoch - int(time.time())
+    if remaining > 0:
+        pause = min(remaining, TELEGRAM_FLOOD_PAUSE_CAP)
+        telegram_flood_until = time.monotonic() + pause
+        log.warning(
+            "Telegram rate limit still active; sends paused for %ss (from disk)",
+            pause,
+        )
 cangku_backup_in_progress = set()
 backup_retry_manual_requested = False
 backup_worker_running = False
@@ -6516,14 +6545,18 @@ async def user_catalog_callback_handler(client, query):
         return
 
     # While Telegram has us rate limited, telling the member now is better than
-    # a batch that silently fails; the callback answer is not itself limited.
+    # an edit/send that Telegram will reject; the callback answer is not itself
+    # part of the limited send path.
     paused = telegram_flood_wait_remaining()
-    if paused and len(action) > 1 and action[1] in ("getfolder", "random", "random_again"):
+    if paused:
         minutes = max(1, (paused + 59) // 60)
-        await query.answer(
-            f"⏳ 机器人正被 Telegram 限流，约 {minutes} 分钟后可继续领取。",
-            show_alert=True,
-        )
+        try:
+            await query.answer(
+                f"⏳ 机器人正被 Telegram 限流，约 {minutes} 分钟后恢复。",
+                show_alert=True,
+            )
+        except Exception:
+            pass
         return
 
     if action[1] == "getfolder":
@@ -6951,6 +6984,7 @@ async def user_catalog_callback_handler(client, query):
         return
 
     if action[1] in ("folder", "folderkey", "folderresume") and len(action) >= 3:
+        await query.answer()
         try:
             if action[1] == "folderkey":
                 # get_category_by_share_key returns only name/file_count, while
@@ -7448,6 +7482,17 @@ async def admin_callback_handler(client, query):
     user = query.from_user
     if not user or not await is_admin(user.id):
         await query.answer("无管理员权限", show_alert=True)
+        return
+    paused = telegram_flood_wait_remaining()
+    if paused:
+        minutes = max(1, (paused + 59) // 60)
+        try:
+            await query.answer(
+                f"⏳ Telegram 限流中，管理面板约 {minutes} 分钟后可用。",
+                show_alert=True,
+            )
+        except Exception:
+            pass
         return
     await query.answer()
     action = query.data.split(":", 1)[1]
@@ -8917,7 +8962,7 @@ async def main():
             "PostgreSQL" if db.uses_postgres else "SQLite (local fallback)",
             time.monotonic() - boot_t0,
         )
-
+        await load_telegram_flood_pause()
         # Restore the scanner from a session string. An environment variable
         # takes precedence; otherwise fall back to the database-backed setting.
         stored_scanner_session = os.getenv("SCANNER_SESSION_STRING", "").strip()
