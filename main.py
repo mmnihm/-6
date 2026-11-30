@@ -26,6 +26,7 @@ from pyrogram.errors import (
 import qrcode
 
 import config
+import send_budget
 from alerts import AlertThrottle
 from captcha_image import stored_answer_index
 from newcomer import DEFAULT_HOURS, clamp_hours, window_active
@@ -88,16 +89,19 @@ broadcast_album_tasks = {}
 broadcast_running = set()
 directory_import_running = False
 
-# A light global pacing guard for outgoing Bot API sends. Telegram still owns the
-# authoritative limits; the existing 429/retry_after handling below is untouched.
-TELEGRAM_SEND_MIN_INTERVAL = 0.15
+# Outgoing sends are paced by message count, not API calls: Telegram charges
+# one message per album item, so per-call pacing let album bursts exceed the
+# ~30 msg/s ceiling. send_budget owns the bucket; the 429 handling below is
+# unchanged and still authoritative.
+TELEGRAM_SEND_MIN_INTERVAL = send_budget.MIN_INTERVAL
+TELEGRAM_MESSAGE_RATE = send_budget.MESSAGE_RATE
+TELEGRAM_MESSAGE_BURST = send_budget.MESSAGE_BURST
+telegram_send_budget = send_budget.SendBudget()
 TELEGRAM_SEND_METHODS = frozenset({
     "copyMessage", "copyMessages", "forwardMessage", "forwardMessages",
     "sendMessage", "sendPhoto", "sendVideo", "sendDocument", "sendAudio",
     "sendAnimation", "sendVoice", "sendMediaGroup",
 })
-telegram_send_lock = asyncio.Lock()
-last_telegram_send_at = 0.0
 # Telegram sometimes answers 429 with waits measured in hours (observed 30k+ s
 # after a burst). Sleeping on that inside a handler blocks the whole delivery
 # for the rest of the day, so only short waits are retried inline; anything
@@ -806,19 +810,22 @@ async def render_announce_admin(message, notice=""):
     )
 
 
-async def wait_telegram_send_slot():
-    """Space out outgoing sends so bursts never reach Telegram back to back."""
-    global last_telegram_send_at
+def telegram_message_weight(payload):
+    return send_budget.message_weight(payload)
+
+
+async def wait_telegram_send_slot(weight: int = 1):
+    """Spend the shared message budget before an outgoing send."""
     paused = telegram_flood_wait_remaining()
     if paused:
         # A long limit is already known; sending now would only extend it.
         raise TelegramFloodWait("send", paused)
-    async with telegram_send_lock:
-        now = time.monotonic()
-        delay = TELEGRAM_SEND_MIN_INTERVAL - (now - last_telegram_send_at)
-        if delay > 0:
-            await asyncio.sleep(delay)
-        last_telegram_send_at = time.monotonic()
+    try:
+        await telegram_send_budget.spend(
+            weight, pause_check=telegram_flood_wait_remaining
+        )
+    except send_budget.TelegramPaused as exc:
+        raise TelegramFloodWait("send", exc.retry_after) from None
 
 
 async def telegram_bot_api(method: str, payload: dict, timeout=None):
@@ -831,7 +838,7 @@ async def telegram_bot_api(method: str, payload: dict, timeout=None):
     # Only active sending/copying methods are paced; callback answers and other
     # read-only calls must stay immediate.
     if method in TELEGRAM_SEND_METHODS:
-        await wait_telegram_send_slot()
+        await wait_telegram_send_slot(telegram_message_weight(payload))
 
     # Telegram explicitly tells us when a 429 may be retried. Retry both copy
     # and forward operations so backup jobs survive rate limits.
@@ -3545,6 +3552,12 @@ async def run_broadcast(client, admin_id, status):
         try:
             while True:
                 try:
+                    # Broadcast goes over MTProto, which never passes through
+                    # telegram_bot_api, so it must spend the shared message
+                    # budget itself or it will burst past the same ceiling.
+                    await wait_telegram_send_slot(
+                        len(pending["message_ids"]) if pending["is_album"] else 1
+                    )
                     if pending["is_album"]:
                         await client.copy_media_group(
                             chat_id=int(target_id),
@@ -3558,6 +3571,13 @@ async def run_broadcast(client, admin_id, status):
                             message_id=int(pending["message_ids"][0]),
                         )
                     sent += 1
+                    break
+                except TelegramFloodWait as exc:
+                    log.warning(
+                        "Broadcast paused by shared flood gate: admin=%s wait=%ss",
+                        admin_id, exc.retry_after,
+                    )
+                    flooded = True
                     break
                 except FloodWait as exc:
                     wait = max(1, int(getattr(exc, "value", 1) or 1))

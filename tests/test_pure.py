@@ -4,6 +4,7 @@ from datetime import datetime
 
 from aiohttp.test_utils import TestClient, TestServer
 
+import send_budget
 import web_catalog
 from alerts import AlertThrottle
 from newcomer import clamp_hours, window_active
@@ -215,3 +216,28 @@ class UploadReportTests(unittest.TestCase):
         bucket = []
         add_failure(bucket, None, "", None)
         self.assertIn("未命名文件", render_failures(bucket))
+
+class SendBudgetTests(unittest.IsolatedAsyncioTestCase):
+    def test_album_and_media_group_charge_every_item(self):
+        self.assertEqual(send_budget.message_weight({"message_ids": [1, 2, 3]}), 3)
+        self.assertEqual(send_budget.message_weight({"media": [{}] * 10}), 10)
+        self.assertEqual(send_budget.message_weight({"chat_id": 1, "text": "hi"}), 1)
+        self.assertEqual(send_budget.message_weight(None), 1)
+
+    async def test_album_spend_uses_message_count(self):
+        budget = send_budget.SendBudget(rate=100.0, burst=25.0, min_interval=0.0)
+        await budget.spend(10)
+        self.assertAlmostEqual(budget.tokens, 15.0, delta=1.0)
+        await budget.spend(10)
+        self.assertAlmostEqual(budget.tokens, 5.0, delta=1.0)
+
+    async def test_heavy_single_call_does_not_deadlock(self):
+        budget = send_budget.SendBudget(rate=200.0, burst=20.0, min_interval=0.0)
+        await budget.spend(30)
+        self.assertGreaterEqual(budget.tokens, 0.0)
+
+    async def test_pause_check_aborts_the_wait(self):
+        budget = send_budget.SendBudget(rate=1.0, burst=0.0, min_interval=0.0)
+        with self.assertRaises(send_budget.TelegramPaused):
+            await budget.spend(10, pause_check=lambda: 120)
+
