@@ -57,6 +57,9 @@ SETTING_CLEANUP_INTERVAL = 6 * 3600
 TEMP_SETTING_PREFIXES = (
     "captcha_session:", "captcha_challenge:", "captcha_block:", "captcha_notice:",
     "folder_view:", "folder_list_page:", "folder_list_sort:",
+    # Interrupted 「重新领取」 passes: cleared when the pass ends anyway, this
+    # only sweeps abandoned ones so the settings table stays bounded.
+    "member_reget:",
 )
 category_catalog_cache = {"expires_at": 0.0, "rows": []}
 scanner_login_states = {}
@@ -808,6 +811,26 @@ async def render_announce_admin(message, notice=""):
             [InlineKeyboardButton("🏠 管理首页", callback_data="mc:home")],
         ]),
     )
+
+
+MEMBER_REGET_SETTING_PREFIX = "member_reget"
+
+
+def member_reget_key(user_id, share_key):
+    return f"{MEMBER_REGET_SETTING_PREFIX}:{int(user_id)}:{str(share_key)}"
+
+
+def choose_member_cursor(stored_offset, history_offset, reget_active):
+    """Which position a member continues from.
+
+    A repeat pass must walk the stored cursor: its files are all present in
+    delivery history, so the history cursor points past the folder and would
+    stop the pass after the first page.
+    """
+    stored = max(0, int(stored_offset or 0))
+    if reget_active:
+        return stored
+    return max(0, int(history_offset or 0))
 
 
 def telegram_message_weight(payload):
@@ -7236,25 +7259,43 @@ async def user_catalog_callback_handler(client, query):
             total = int(category["file_count"] or 0)
             # Keep member delivery progress separate from legacy admin-send progress.
             member_progress_key = f"member:{share_key}"
-            saved_offset = await db.get_category_delivery_progress(user.id, member_progress_key)
+            stored_offset = await db.get_category_delivery_progress(user.id, member_progress_key)
+            # While a 「重新领取」 pass is running the stored cursor is the
+            # authority: every file is already in delivery history, so the
+            # history cursor would jump straight past the folder and the pass
+            # would stop after its first 20 items.
+            try:
+                reget_active = str(
+                    await db.get_setting(member_reget_key(user.id, share_key)) or ""
+                ) == "1"
+            except Exception:
+                log.exception(
+                    "Could not read re-delivery marker: user=%s share_key=%s",
+                    user.id, share_key,
+                )
+                reget_active = False
             # Older releases advanced this cursor even when Telegram rejected a
             # copy. Repair each existing member/folder cursor once from successful
             # delivery history, without deleting that history or resetting users.
             # Positions shift down whenever new resources are published, so a
             # stored cursor can land on files the member already received.
-            # Recompute it from delivery history on every claim.
-            try:
-                saved_offset = await db.compute_member_cursor_from_history(
-                    user.id, member_progress_key, category["name"],
-                    max_attempts=DELIVERY_MAX_ATTEMPTS,
-                )
-            except Exception:
-                log.exception(
-                    "Could not recompute member cursor; using the stored progress: "
-                    "user=%s share_key=%s", user.id, share_key,
-                )
-                saved_offset = await db.get_category_delivery_progress(
-                    user.id, member_progress_key
+            # Recompute it from delivery history on every normal claim.
+            if reget_active:
+                saved_offset = choose_member_cursor(stored_offset, 0, True)
+            else:
+                try:
+                    history_offset = await db.compute_member_cursor_from_history(
+                        user.id, member_progress_key, category["name"],
+                        max_attempts=DELIVERY_MAX_ATTEMPTS,
+                    )
+                except Exception:
+                    log.exception(
+                        "Could not recompute member cursor; using the stored progress: "
+                        "user=%s share_key=%s", user.id, share_key,
+                    )
+                    history_offset = stored_offset
+                saved_offset = choose_member_cursor(
+                    stored_offset, history_offset, False
                 )
 
             # A completed member/folder cursor restarts only after the member
@@ -7263,8 +7304,13 @@ async def user_catalog_callback_handler(client, query):
             repeat_delivery = bool(total > 0 and saved_offset >= total)
             if restart_folder:
                 await db.reset_category_delivery_progress(user.id, member_progress_key)
+                await db.set_setting(member_reget_key(user.id, share_key), "1")
                 saved_offset = 0
             elif repeat_delivery:
+                if reget_active:
+                    # Marker left behind by an interrupted pass that already
+                    # reached the end: drop it so the next claim is normal.
+                    await db.set_setting(member_reget_key(user.id, share_key), "")
                 await query.answer("这个目录已经领完了")
                 await message.edit_text(
                     "🔄 这个目录已经领完了\n\n"
@@ -7305,7 +7351,7 @@ async def user_catalog_callback_handler(client, query):
                     return
                 sent, failed, skipped, already, next_offset, last_sent_message_id = await send_catalog_batch(
                     client, user.id, member_progress_key, offset, batch,
-                    ignore_history=repeat_delivery,
+                    ignore_history=repeat_delivery or reget_active,
                 )
                 # The stored folder count is refreshed lazily, so it can lag a
                 # fresh upload. Probe past the cursor before declaring "done".
@@ -7317,6 +7363,16 @@ async def user_catalog_callback_handler(client, query):
                         ))
                     except Exception:
                         log.exception("Could not probe folder tail: share_key=%s", share_key)
+                if reget_active and not has_more:
+                    # The repeat pass reached the end of the folder: close it
+                    # out so the next claim shows the ordinary「已领完」screen.
+                    try:
+                        await db.set_setting(member_reget_key(user.id, share_key), "")
+                    except Exception:
+                        log.exception(
+                            "Could not clear re-delivery marker: user=%s share_key=%s",
+                            user.id, share_key,
+                        )
                 # Never claim success when nothing was actually delivered.
                 if sent:
                     header = "📦 本批资源发送完成！"
