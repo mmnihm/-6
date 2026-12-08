@@ -215,7 +215,10 @@ footer{{margin-top:25px;text-align:center;color:var(--muted);font-size:12px}}
         )
 
     async def root_handler(request):
-        raise web.HTTPFound("/catalog")
+        # Telegram caches the chat menu button, so an older button may still
+        # open the bare root path; send it to the Mini App page rather than the
+        # public list. The public list stays reachable at /catalog.
+        raise web.HTTPFound("/app")
 
     async def health_handler(request):
         now = time.monotonic()
