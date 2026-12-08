@@ -33,6 +33,7 @@ from newcomer import DEFAULT_HOURS, clamp_hours, window_active
 from upload_report import add_failure, render_failures
 from database import Database, clean_file_name
 from web_catalog import create_catalog_app
+import webapp as webapp_module
 
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL, logging.INFO),
@@ -329,6 +330,35 @@ async def iter_chat_history_newest_first(chat_id, before_message_id=0, page_size
             yield message
         if page_count == 0:
             return
+
+
+async def install_webapp_menu_button():
+    """Expose the Mini App as the chat menu button when WEBAPP_URL is configured.
+
+    Telegram caches the button per chat, so it is re-applied on every start:
+    a changed tunnel address therefore reaches users after the next restart.
+    Without a valid HTTPS URL nothing is sent and the classic flow stays as is.
+    """
+    url = (config.WEBAPP_URL or "").strip().rstrip("/")
+    if not url:
+        return
+    if not url.startswith("https://"):
+        log.warning("WEBAPP_URL must start with https://; Mini App button skipped")
+        return
+    try:
+        await telegram_bot_api(
+            "setChatMenuButton",
+            {
+                "menu_button": {
+                    "type": "web_app",
+                    "text": "资源库",
+                    "web_app": {"url": url},
+                }
+            },
+        )
+        log.info("Telegram Mini App menu button -> %s", url)
+    except Exception:
+        log.exception("Could not set the Telegram Mini App menu button")
 
 
 def admin_home_keyboard():
@@ -9179,11 +9209,24 @@ async def main():
         retention_task = spawn_background("settings-retention", settings_retention_worker())
         log.info("Settings retention worker started")
 
-        runner = web.AppRunner(create_catalog_app(db, lambda: BOT_USERNAME))
+        catalog_app = create_catalog_app(db, lambda: BOT_USERNAME)
+        webapp_module.register_webapp(
+            catalog_app,
+            db,
+            config.BOT_TOKEN,
+            lambda: BOT_USERNAME,
+            membership_provider=get_membership_tier,
+        )
+        runner = web.AppRunner(catalog_app)
         await runner.setup()
         site = web.TCPSite(runner, "0.0.0.0", config.WEB_PORT)
         await site.start()
-        log.info("Public catalog listening on port %s", config.WEB_PORT)
+        log.info(
+            "Public catalog listening on port %s (Mini App at /app%s)",
+            config.WEB_PORT,
+            "" if config.WEBAPP_URL else ", disabled until WEBAPP_URL is set",
+        )
+        spawn_background("webapp-menu-button", install_webapp_menu_button())
 
         await asyncio.Event().wait()
     finally:

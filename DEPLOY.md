@@ -74,3 +74,24 @@ https://你的部署域名/catalog
 - 主/备份保存失败：确认机器人在两个私有频道中均为管理员，并有发送消息权限。
 - 分享链接打不开：确认 `BOT_USERNAME` 不带 @，并且用户已加入会员群。
 - EthioDeploy 使用托管 PostgreSQL；VPS Compose 使用 `./data` 卷保存 SQLite 数据和扫描账号会话。
+
+## 8. Telegram Mini App（可选）
+
+`/app` 是与公开目录共用端口的 WebApp 页面，只有设置 `WEBAPP_URL` 后才会在机器人里出现「资源库」菜单按钮。Telegram 只接受 HTTPS，所以没有域名时用 Cloudflare 快速隧道即可（免费，无需备案）：
+
+```bash
+# 安装 cloudflared（Debian/Ubuntu）
+curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb -o /tmp/cf.deb
+dpkg -i /tmp/cf.deb
+
+# 启动隧道并写入日志（后台运行）
+nohup cloudflared tunnel --url http://127.0.0.1:8081 > /var/log/cloudflared-mc6.log 2>&1 &
+
+# 等 5~10 秒后把隧道地址写进 .env 并重启 app
+sleep 8
+bash scripts/webapp_tunnel_url.sh
+```
+
+隧道地址是随机的，**重启隧道后要重新执行 `bash scripts/webapp_tunnel_url.sh`** 并重进一次聊天，菜单按钮才会指向新地址。页面里的身份由 Telegram 的 `initData` 签名验证（HMAC + BOT_TOKEN），非 Telegram 内打开的浏览器访问会被拒绝（401）。
+
+`WEBAPP_URL` 留空时，菜单按钮不会设置，原有 `t.me` 领取流程完全不受影响。

@@ -1,0 +1,66 @@
+import hashlib
+import hmac
+import json
+import time
+import unittest
+from urllib.parse import urlencode
+
+from webapp import verify_init_data
+
+BOT_TOKEN = "123456:UNIT-TEST-TOKEN"
+
+
+def sign(fields, token=BOT_TOKEN):
+    data_check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    secret = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
+    digest = hmac.new(secret, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+    signed = dict(fields)
+    signed["hash"] = digest
+    return urlencode(signed)
+
+
+def base_fields(age=0):
+    return {
+        "auth_date": str(int(time.time()) - age),
+        "query_id": "AAH123",
+        "user": json.dumps({"id": 8426728400, "first_name": "测试", "username": "tester"}),
+    }
+
+
+class VerifyInitDataTests(unittest.TestCase):
+    def test_valid_payload_is_accepted(self):
+        result = verify_init_data(sign(base_fields()), BOT_TOKEN)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["user"]["id"], 8426728400)
+        self.assertEqual(result["user"]["username"], "tester")
+
+    def test_tampered_user_is_rejected(self):
+        init_data = sign(base_fields())
+        forged = init_data.replace("tester", "intruder")
+        self.assertIsNone(verify_init_data(forged, BOT_TOKEN))
+
+    def test_wrong_token_is_rejected(self):
+        self.assertIsNone(verify_init_data(sign(base_fields()), "999:OTHER"))
+
+    def test_expired_payload_is_rejected(self):
+        self.assertIsNone(verify_init_data(sign(base_fields(age=90000)), BOT_TOKEN))
+
+    def test_signature_field_is_tolerated(self):
+        fields = base_fields()
+        # Telegram sends an extra `signature` field; clients disagree on whether
+        # the HMAC string includes it, so both arrangements must verify.
+        signed_excluding = sign(fields)
+        signed_excluding += "&signature=ed25519-placeholder"
+        self.assertIsNotNone(verify_init_data(signed_excluding, BOT_TOKEN))
+
+        signed_including = sign(dict(fields, signature="ed25519-placeholder"))
+        self.assertIsNotNone(verify_init_data(signed_including, BOT_TOKEN))
+
+    def test_missing_hash_is_rejected(self):
+        self.assertIsNone(verify_init_data("auth_date=1&user=%7B%7D", BOT_TOKEN))
+        self.assertIsNone(verify_init_data("", BOT_TOKEN))
+        self.assertIsNone(verify_init_data(None, BOT_TOKEN))
+
+
+if __name__ == "__main__":
+    unittest.main()
