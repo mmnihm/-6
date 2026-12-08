@@ -64,3 +64,14 @@ class VerifyInitDataTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThumbSignatureTests(unittest.TestCase):
+    def test_signature_is_stable_and_key_specific(self):
+        from webapp import thumb_signature
+
+        first = thumb_signature("cangku:-100:1", "123:TOKEN")
+        self.assertEqual(first, thumb_signature("cangku:-100:1", "123:TOKEN"))
+        self.assertNotEqual(first, thumb_signature("cangku:-100:2", "123:TOKEN"))
+        self.assertNotEqual(first, thumb_signature("cangku:-100:1", "999:OTHER"))
+        self.assertEqual(len(first), 32)

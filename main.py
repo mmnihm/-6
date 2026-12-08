@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import json
+import hashlib
 import aiohttp
 import logging
 import os
@@ -359,6 +360,118 @@ async def install_webapp_menu_button():
         log.info("Telegram Mini App menu button -> %s", url)
     except Exception:
         log.exception("Could not set the Telegram Mini App menu button")
+
+
+MINIAPP_THUMB_MAX_AGE = 7 * 86400
+MINIAPP_THUMB_CONCURRENCY = 2
+_miniapp_thumb_semaphore = asyncio.Semaphore(MINIAPP_THUMB_CONCURRENCY)
+_miniapp_thumb_locks = {}
+
+
+def _miniapp_thumb_folder():
+    base = os.path.dirname(config.DATABASE_PATH) or "data"
+    folder = os.path.join(base, "thumbs")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _pick_thumbnail(thumbs):
+    """Pick the largest thumbnail that is still small enough for a card."""
+    best = None
+    for thumb in thumbs or []:
+        if not getattr(thumb, "file_id", ""):
+            continue
+        width = int(getattr(thumb, "width", 0) or 0)
+        if best is None:
+            best = (width, thumb)
+        elif width <= 320 and (best[0] > 320 or width > best[0]):
+            best = (width, thumb)
+        elif best[0] > 320 and width < best[0]:
+            # Nothing fits the card size: keep the smallest oversized preview.
+            best = (width, thumb)
+    return best[1] if best else None
+
+
+async def mini_app_thumbnail(file_key):
+    """Return a cached JPEG thumbnail path for a catalog entry, or None.
+
+    Only `cangku:` entries carry a channel message location, so uploaded rows
+    fall back to the client-side media icon. Reads go through the scanner
+    session (a bot cannot fetch channel history), are capped at two concurrent
+    downloads, and misses are remembered for a week so a broken source does not
+    turn into a retry loop.
+    """
+    key = str(file_key or "").strip()
+    parts = key.split(":")
+    if len(parts) != 3 or parts[0] != "cangku":
+        return None
+    try:
+        chat_id, message_id = int(parts[1]), int(parts[2])
+    except (TypeError, ValueError):
+        return None
+
+    folder = _miniapp_thumb_folder()
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
+    path = os.path.join(folder, digest + ".jpg")
+    miss = os.path.join(folder, digest + ".miss")
+    if os.path.exists(path):
+        return path
+    if os.path.exists(miss) and time.time() - os.path.getmtime(miss) < MINIAPP_THUMB_MAX_AGE:
+        return None
+
+    lock = _miniapp_thumb_locks.setdefault(digest, asyncio.Lock())
+    async with lock:
+        if os.path.exists(path):
+            return path
+        client = scanner
+        if client is None or not getattr(client, "is_connected", False):
+            return None
+
+        thumbnail = None
+        async with _miniapp_thumb_semaphore:
+            try:
+                message = await client.get_messages(chat_id, message_id)
+            except Exception as exc:
+                log.debug("Thumbnail message lookup failed for %s: %s", key, type(exc).__name__)
+                message = None
+            media = None
+            if message is not None:
+                for attribute in ("photo", "video", "animation", "document", "audio", "video_note"):
+                    media = getattr(message, attribute, None)
+                    if media is not None:
+                        break
+            if media is not None:
+                thumbnail = _pick_thumbnail(getattr(media, "thumbs", None))
+                if thumbnail is None and getattr(message, "photo", None) is not None:
+                    if int(getattr(media, "file_size", 0) or 0) <= 250000:
+                        thumbnail = media
+            if thumbnail is not None and getattr(thumbnail, "file_id", ""):
+                temp = path + ".part"
+                try:
+                    await client.download_media(thumbnail.file_id, file_name=temp)
+                except Exception as exc:
+                    log.debug("Thumbnail download failed for %s: %s", key, type(exc).__name__)
+                if os.path.exists(temp) and os.path.getsize(temp) > 0:
+                    os.replace(temp, path)
+                    try:
+                        os.remove(miss)
+                    except OSError:
+                        pass
+                    return path
+                try:
+                    if os.path.exists(temp):
+                        os.remove(temp)
+                except OSError:
+                    pass
+            thumbnail = None
+
+        if thumbnail is None:
+            try:
+                with open(miss, "w", encoding="utf-8") as marker:
+                    marker.write(str(int(time.time())))
+            except OSError:
+                pass
+        return None
 
 
 def admin_home_keyboard():
@@ -9216,6 +9329,7 @@ async def main():
             config.BOT_TOKEN,
             lambda: BOT_USERNAME,
             membership_provider=get_membership_tier,
+            thumb_provider=mini_app_thumbnail,
         )
         runner = web.AppRunner(catalog_app)
         await runner.setup()

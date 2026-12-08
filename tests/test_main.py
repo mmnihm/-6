@@ -42,3 +42,26 @@ class MemberCursorTests(unittest.TestCase):
         self.assertEqual(
             main.member_reget_key("42", 7), "member_reget:42:7"
         )
+
+
+class ThumbnailSelectionTests(unittest.TestCase):
+    def thumb(self, width, file_id="f"):
+        return type("T", (), {"width": width, "file_id": file_id})()
+
+    def test_prefers_the_largest_thumbnail_at_or_below_320px(self):
+        picked = main._pick_thumbnail(
+            [self.thumb(90), self.thumb(320), self.thumb(800)]
+        )
+        self.assertEqual(picked.width, 320)
+
+    def test_falls_back_to_smallest_oversized_thumb(self):
+        picked = main._pick_thumbnail([self.thumb(640), self.thumb(480)])
+        self.assertEqual(picked.width, 480)
+
+    def test_ignores_entries_without_a_file_id(self):
+        picked = main._pick_thumbnail([self.thumb(320, ""), self.thumb(90)])
+        self.assertEqual(picked.width, 90)
+
+    def test_empty_thumbs_returns_none(self):
+        self.assertIsNone(main._pick_thumbnail(None))
+        self.assertIsNone(main._pick_thumbnail([]))

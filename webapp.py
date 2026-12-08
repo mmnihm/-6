@@ -10,7 +10,7 @@ import hashlib
 import hmac
 import json
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote
 
 from aiohttp import web
 
@@ -88,6 +88,13 @@ def verify_init_data(init_data, bot_token, now=None):
     return {"user": user, "auth_date": auth_date, "raw": matched}
 
 
+def thumb_signature(file_key, bot_token):
+    """Short HMAC so <img> tags can load thumbs without leaking initData."""
+    return hmac.new(
+        str(bot_token).encode("utf-8"), str(file_key).encode("utf-8"), hashlib.sha256
+    ).hexdigest()[:32]
+
+
 def _rate_limited(client_ip, now):
     bucket = _rate_buckets.get(client_ip)
     if not bucket or now - bucket[0] >= RATE_LIMIT_WINDOW:
@@ -154,7 +161,9 @@ main{padding:6px 16px calc(90px + env(safe-area-inset-bottom,0px))}
 #list{display:flex;flex-direction:column;gap:10px}
 .file{display:flex;align-items:center;gap:13px;width:100%;padding:13px;border-radius:15px;border:1px solid var(--line);background:var(--panel);color:inherit;font:inherit;text-align:left;box-shadow:0 1px 0 rgba(255,255,255,.03) inset}
 .file:active{transform:scale(.985);background:color-mix(in srgb,var(--panel) 82%,var(--accent) 6%)}
-.ficon{flex:0 0 46px;width:46px;height:46px;border-radius:13px;display:grid;place-items:center;font-size:21px;background:var(--panel2);border:1px solid var(--line)}
+.ficon{position:relative;overflow:hidden;flex:0 0 46px;width:46px;height:46px;border-radius:13px;display:grid;place-items:center;font-size:21px;background:var(--panel2);border:1px solid var(--line)}
+.thumb{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:var(--panel2)}
+.thumb+.emoji{opacity:0}
 .fbody{flex:1;min-width:0}
 .fname{font-size:14px;font-weight:600;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .fmeta{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
@@ -294,8 +303,9 @@ function renderFiles(files, append){
     tags.push('<span class="tag hl">'+esc(f.category||"未分类")+'</span>');
     if(f.album_size > 1) tags.push('<span class="tag">相册 '+f.album_size+' 项</span>');
     if(f.date) tags.push('<span class="tag">'+esc(f.date)+'</span>');
+    const thumb = f.thumb ? '<img class="thumb" loading="lazy" decoding="async" src="'+esc(f.thumb)+'" alt="" onerror="this.remove()">' : "";
     return '<button class="file" data-link="'+esc(f.link)+'">'
-      + '<div class="ficon">'+icon+'</div>'
+      + '<div class="ficon"><span class="emoji">'+icon+'</span>'+thumb+'</div>'
       + '<div class="fbody"><div class="fname">'+esc(f.name)+'</div><div class="fmeta">'+tags.join("")+'</div></div>'
       + '<div class="go">›</div></button>';
   }).join("");
@@ -395,7 +405,7 @@ if(!initData){
 </html>"""
 
 
-def create_webapp_routes(database, bot_token, username_provider, membership_provider=None):
+def create_webapp_routes(database, bot_token, username_provider, membership_provider=None, thumb_provider=None):
     """Return (path, handler) pairs to attach to the catalog aiohttp app."""
 
     async def page_handler(request):
@@ -477,6 +487,12 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 key = row["file_key"]
             except (KeyError, TypeError):
                 continue
+            thumb_url = ""
+            if thumb_provider is not None:
+                thumb_url = (
+                    "/app/thumb?key=" + quote(str(key), safe="")
+                    + "&s=" + thumb_signature(key, bot_token)
+                )
             files.append({
                 "name": row["file_name"],
                 "category": row["category"] or "未分类",
@@ -484,6 +500,7 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 "date": str(row["created_at"] or "")[:10],
                 "album_size": int(row["album_size"] or 1),
                 "link": f"https://t.me/{username}?start=file_{key}",
+                "thumb": thumb_url,
             })
 
         categories_payload = []
@@ -521,12 +538,39 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             headers={"Cache-Control": "no-store"},
         )
 
-    return [("/app", page_handler), ("/app/api/catalog", catalog_api)]
+    async def thumb_handler(request):
+        if thumb_provider is None:
+            raise web.HTTPNotFound()
+        key = (request.query.get("key") or "").strip()
+        signature = request.query.get("s") or ""
+        if not key or not hmac.compare_digest(signature, thumb_signature(key, bot_token)):
+            raise web.HTTPForbidden()
+        retry_after = _rate_limited(request.remote or "unknown", time.monotonic())
+        if retry_after:
+            raise web.HTTPTooManyRequests(headers={"Retry-After": str(retry_after)})
+        result = thumb_provider(key)
+        if hasattr(result, "__await__"):
+            result = await result
+        if not result:
+            raise web.HTTPNotFound()
+        headers = {"Cache-Control": "public, max-age=604800, immutable"}
+        if isinstance(result, (bytes, bytearray)):
+            return web.Response(body=bytes(result), content_type="image/jpeg", headers=headers)
+        try:
+            return web.FileResponse(str(result), headers=headers)
+        except (FileNotFoundError, ValueError):
+            raise web.HTTPNotFound()
+
+    return [
+        ("/app", page_handler),
+        ("/app/api/catalog", catalog_api),
+        ("/app/thumb", thumb_handler),
+    ]
 
 
-def register_webapp(app, database, bot_token, username_provider, membership_provider=None):
+def register_webapp(app, database, bot_token, username_provider, membership_provider=None, thumb_provider=None):
     for path, handler in create_webapp_routes(
-        database, bot_token, username_provider, membership_provider
+        database, bot_token, username_provider, membership_provider, thumb_provider
     ):
         app.router.add_get(path, handler)
     return app
