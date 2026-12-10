@@ -192,6 +192,14 @@ main{padding:14px 16px calc(var(--navh) + 26px + env(safe-area-inset-bottom,0px)
 .fget{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:16px;padding:14px;border:0;border-radius:14px;background:linear-gradient(135deg,#6E9BFF,#3B6FE0);color:#fff;font:inherit;font-size:15px;font-weight:700;box-shadow:0 12px 24px -14px rgba(59,111,224,.95)}
 .fget:disabled{opacity:.55;box-shadow:none}
 .fnote{margin-top:9px;text-align:center;color:var(--muted);font-size:11.5px;line-height:1.6}
+.arow{padding:14px;border-radius:16px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);margin-bottom:10px}
+.ahead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px}
+.ahead b{font-size:14.5px;font-weight:700;overflow-wrap:anywhere}
+.ahead span{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.ata{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:11px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font:inherit;font-size:12.5px;line-height:1.6;resize:vertical;min-height:48px}
+.abtns{display:flex;gap:8px;margin-top:9px}
+.abtn{flex:1;padding:9px;border-radius:10px;border:1px solid transparent;background:var(--accent);color:#fff;font:inherit;font-size:12.5px;font-weight:650}
+.abtn.ghost{background:transparent;border-color:var(--line);color:var(--text);font-weight:600}
 .profile{display:flex;align-items:center;gap:14px;padding:16px;border-radius:18px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}
 .avatar{flex:0 0 56px;width:56px;height:56px;border-radius:18px;display:grid;place-items:center;background:linear-gradient(140deg,#6E9BFF,#3B6FE0);color:#fff;font-size:22px;font-weight:800}
 .pname{font-size:16px;font-weight:700}
@@ -269,6 +277,21 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
     <div id="listFolder"></div>
   </section>
 
+  <section class="view" id="view-admin">
+    <div class="sechead"><h2>管理概览</h2><span class="link" id="admmeta"></span></div>
+    <div class="cards">
+      <div class="stat"><b id="admUsers">—</b><span>注册用户</span></div>
+      <div class="stat"><b id="admFiles">—</b><span>资源总数</span></div>
+      <div class="stat"><b id="admActive">—</b><span>今日活跃</span></div>
+    </div>
+    <div class="sechead" style="margin-top:18px"><h2>目录简介</h2><span class="link">改完点保存即生效</span></div>
+    <div id="admCats"><div class="empty">正在加载…</div></div>
+    <div class="rows" style="margin-top:14px">
+      <button class="row" id="admBot"><span>上传 / 备份 / 验证码等设置</span><span class="go2">›</span></button>
+    </div>
+    <footer>高级设置在机器人「🛠 管理设置」里</footer>
+  </section>
+
   <section class="view" id="view-mine">
     <div class="profile">
       <div class="avatar" id="av">会</div>
@@ -295,6 +318,7 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
   <button data-tab="home" class="on"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>首页</button>
   <button data-tab="dirs"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.6"/><rect x="14" y="4" width="7" height="7" rx="1.6"/><rect x="3" y="13" width="7" height="7" rx="1.6"/><rect x="14" y="13" width="7" height="7" rx="1.6"/></svg>目录</button>
   <button data-tab="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>搜索</button>
+  <button data-tab="admin" id="navAdmin" style="display:none"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>管理</button>
   <button data-tab="mine"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.4-3.7 4.2-5.5 7.5-5.5s6.1 1.8 7.5 5.5"/></svg>我的</button>
 </nav>
 <button id="totop" aria-label="回到顶部">↑</button>
@@ -303,7 +327,7 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
 var tg = window.Telegram && window.Telegram.WebApp;
 var initData = tg ? tg.initData : "";
 var HOME_CATS = 6;
-var state = {q:"", cat:"", page:1, pages:1, loading:false, total:0, cats:[], files:[], tab:"home", loaded:false, bot:""};
+var state = {q:"", cat:"", page:1, pages:1, loading:false, total:0, cats:[], files:[], tab:"home", loaded:false, bot:"", admin:false, adminLoaded:false};
 var GRADIENTS = [
   "linear-gradient(135deg,#6E9BFF,#3B6FE0)",
   "linear-gradient(135deg,#3ED7B0,#12A594)",
@@ -352,7 +376,7 @@ function haptic(){
 }
 function setTab(tab){
   state.tab = tab;
-  var views = {home:"view-home", dirs:"view-dirs", search:"view-search", mine:"view-mine", folder:"view-folder"};
+  var views = {home:"view-home", dirs:"view-dirs", search:"view-search", mine:"view-mine", folder:"view-folder", admin:"view-admin"};
   for(var k in views){ $(views[k]).classList.toggle("on", k === tab); }
   document.querySelectorAll("nav button").forEach(function(b){
     b.classList.toggle("on", b.dataset.tab === tab);
@@ -367,6 +391,7 @@ function setTab(tab){
     setTimeout(function(){ $("q").focus(); }, 120);
   }
   if(tab === "dirs" && !state.loaded) load(true);
+  if(tab === "admin" && !state.adminLoaded) loadAdmin();
 }
 function catCard(c, i, selected){
   var g = GRADIENTS[i % GRADIENTS.length];
@@ -420,6 +445,80 @@ function renderCats(){
   for(var j=0;j<cats.length;j++) allHtml += catCard(cats[j], j, state.cat);
   $("gridAll").innerHTML = allHtml || '<div class="empty">还没有目录</div>';
   bindCats($("gridAll"));
+}
+function adminRow(c){
+  var key = c.share_key || "";
+  var link = state.bot ? (key ? (state.bot + "?start=folder_" + key) : state.bot) : "";
+  return '<div class="arow">'
+    + '<div class="ahead"><b>' + esc(c.name) + '</b><span>' + (c.count || 0) + ' 项</span></div>'
+    + '<textarea class="ata" rows="2" spellcheck="false" placeholder="给这个目录写一句简介">' + esc(c.description || "") + '</textarea>'
+    + '<div class="abtns"><button class="abtn" data-save="' + esc(c.name) + '">保存简介</button>'
+    + '<button class="abtn ghost" data-copy="' + esc(link) + '">复制目录链接</button></div>'
+    + '</div>';
+}
+function loadAdmin(){
+  $("admCats").innerHTML = '<div class="empty">正在加载…</div>';
+  fetch("/app/api/admin", {headers:{"X-Telegram-Init-Data":initData}, cache:"no-store"})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(!d || !d.ok){ $("admCats").innerHTML = '<div class="empty">' + esc((d && d.error) || "加载失败") + '</div>'; return; }
+      state.adminLoaded = true;
+      $("admUsers").textContent = (d.users || 0).toLocaleString();
+      $("admFiles").textContent = (d.files || 0).toLocaleString();
+      $("admActive").textContent = (d.active_day || 0).toLocaleString();
+      $("admmeta").textContent = "近 7 天 " + (d.active_week || 0) + " 人";
+      var cats = d.categories || [];
+      $("admCats").innerHTML = cats.length
+        ? cats.map(adminRow).join("")
+        : '<div class="empty"><b>还没有目录</b>先在机器人里创建文件夹</div>';
+      $("admCats").querySelectorAll("[data-save]").forEach(function(btn){
+        btn.addEventListener("click", function(){
+          haptic();
+          var row = btn.closest(".arow");
+          var box = row.querySelector(".ata");
+          var name = btn.dataset.save;
+          btn.disabled = true; btn.textContent = "保存中…";
+          fetch("/app/api/admin/category", {
+            method:"POST",
+            headers:{"Content-Type":"application/json", "X-Telegram-Init-Data":initData},
+            body: JSON.stringify({name:name, description: box.value})
+          }).then(function(r){ return r.json(); }).then(function(res){
+            btn.disabled = false;
+            if(res && res.ok){
+              btn.textContent = "已保存";
+              var meta = state.catMeta && state.catMeta[name];
+              if(meta){ meta.description = box.value; }
+              setTimeout(function(){ btn.textContent = "保存简介"; }, 1600);
+            } else {
+              btn.textContent = "保存失败";
+              setTimeout(function(){ btn.textContent = "保存简介"; }, 1600);
+            }
+          }).catch(function(){
+            btn.disabled = false; btn.textContent = "保存失败";
+            setTimeout(function(){ btn.textContent = "保存简介"; }, 1600);
+          });
+        });
+      });
+      $("admCats").querySelectorAll("[data-copy]").forEach(function(btn){
+        btn.addEventListener("click", function(){
+          haptic();
+          var link = btn.dataset.copy;
+          if(!link) return;
+          var done = function(){ btn.textContent = "已复制"; setTimeout(function(){ btn.textContent = "复制目录链接"; }, 1600); };
+          if(navigator.clipboard && navigator.clipboard.writeText){
+            navigator.clipboard.writeText(link).then(done).catch(done);
+          } else {
+            var ta = document.createElement("textarea");
+            ta.value = link; document.body.appendChild(ta); ta.select();
+            try{ document.execCommand("copy"); }catch(e){}
+            document.body.removeChild(ta); done();
+          }
+        });
+      });
+    })
+    .catch(function(){
+      $("admCats").innerHTML = '<div class="empty">网络异常，下拉重试</div>';
+    });
 }
 function fileCard(f){
   var icon = ICONS[String(f.media_type||"").toLowerCase()] || "📦";
@@ -497,6 +596,10 @@ function fillProfile(data){
   $("stcat").textContent = (data.categories || []).length;
   $("stfile").textContent = (data.total || 0).toLocaleString();
   state.bot = data.bot || "";
+  if(data.admin && !state.admin){
+    state.admin = true;
+    $("navAdmin").style.display = "";
+  }
 }
 function api(params){
   var url = "/app/api/catalog?" + new URLSearchParams(params).toString();
@@ -592,6 +695,11 @@ $("fback").addEventListener("click", function(){
   setTab("home");
   load(true);
 });
+$("admBot").addEventListener("click", function(){
+  haptic();
+  if(!state.bot) return;
+  if(tg && tg.openTelegramLink){ tg.openTelegramLink(state.bot); } else { location.href = state.bot; }
+});
 $("rowBot").addEventListener("click", function(){
   haptic();
   if(tg && tg.openTelegramLink && state.bot) tg.openTelegramLink(state.bot);
@@ -622,7 +730,7 @@ if(!initData){
 </html>"""
 
 
-def create_webapp_routes(database, bot_token, username_provider, membership_provider=None, thumb_provider=None):
+def create_webapp_routes(database, bot_token, username_provider, membership_provider=None, thumb_provider=None, admin_provider=None):
     """Return (path, handler) pairs to attach to the catalog aiohttp app."""
 
     async def page_handler(request):
@@ -632,6 +740,87 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             charset="utf-8",
             headers={"Cache-Control": "no-store"},
         )
+
+    async def _is_admin(verified):
+        if admin_provider is None:
+            return False
+        try:
+            result = admin_provider(int(verified["user"].get("id") or 0))
+            if hasattr(result, "__await__"):
+                result = await result
+            return bool(result)
+        except Exception:
+            return False
+
+    async def admin_api(request):
+        retry_after = _rate_limited(request.remote or "unknown", time.monotonic())
+        if retry_after:
+            return web.json_response(
+                {"ok": False, "error": "请求过于频繁，请稍后再试"},
+                status=429,
+                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+            )
+        verified = verify_init_data(
+            request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data"),
+            bot_token,
+        )
+        if verified is None:
+            return web.json_response({"ok": False, "error": "请在 Telegram 内打开"}, status=401)
+        if not await _is_admin(verified):
+            return web.json_response({"ok": False, "error": "仅管理员可用"}, status=403)
+
+        stats = await database.stats()
+        try:
+            activity = await database.activity_stats()
+        except Exception:
+            activity = {"day": 0, "week": 0}
+        rows = await database.list_categories()
+        admin_categories = []
+        for item in rows or []:
+            admin_categories.append({
+                "name": item["category"],
+                "count": int(item["file_count"] or 0),
+                "description": str(item["description"] or ""),
+                "share_key": str(item["share_key"] or ""),
+            })
+        return web.json_response(
+            {
+                "ok": True,
+                "users": int(stats[0] or 0),
+                "files": int(stats[1] or 0),
+                "active_day": int(activity.get("day") or 0),
+                "active_week": int(activity.get("week") or 0),
+                "categories": admin_categories,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def admin_category_api(request):
+        verified = verify_init_data(
+            request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data"),
+            bot_token,
+        )
+        if verified is None:
+            return web.json_response({"ok": False, "error": "请在 Telegram 内打开"}, status=401)
+        if not await _is_admin(verified):
+            return web.json_response({"ok": False, "error": "仅管理员可用"}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        name = str(payload.get("name") or "").strip()[:120]
+        description = str(payload.get("description") or "").strip()[:1000]
+        if not name:
+            return web.json_response({"ok": False, "error": "缺少目录名"}, status=400)
+        try:
+            updated = await database.set_category_description(name, description)
+        except Exception:
+            return web.json_response({"ok": False, "error": "保存失败，稍后再试"}, status=500)
+        if not updated:
+            return web.json_response({"ok": False, "error": "目录不存在或已被删除"}, status=404)
+        return web.json_response({"ok": True, "name": name, "description": description})
 
     async def catalog_api(request):
         client = request.remote or "unknown"
@@ -751,6 +940,7 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 "tier": tier or "",
                 "member": bool(tier),
                 "bot": f"https://t.me/{username}",
+                "admin": await _is_admin(verified),
                 "total": total,
                 "page": page,
                 "pages": pages,
@@ -784,15 +974,20 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             raise web.HTTPNotFound()
 
     return [
-        ("/app", page_handler),
-        ("/app/api/catalog", catalog_api),
-        ("/app/thumb", thumb_handler),
+        ("/app", page_handler, "GET"),
+        ("/app/api/catalog", catalog_api, "GET"),
+        ("/app/thumb", thumb_handler, "GET"),
+        ("/app/api/admin", admin_api, "GET"),
+        ("/app/api/admin/category", admin_category_api, "POST"),
     ]
 
 
-def register_webapp(app, database, bot_token, username_provider, membership_provider=None, thumb_provider=None):
-    for path, handler in create_webapp_routes(
-        database, bot_token, username_provider, membership_provider, thumb_provider
+def register_webapp(app, database, bot_token, username_provider, membership_provider=None, thumb_provider=None, admin_provider=None):
+    for path, handler, method in create_webapp_routes(
+        database, bot_token, username_provider, membership_provider, thumb_provider, admin_provider
     ):
-        app.router.add_get(path, handler)
+        if method == "POST":
+            app.router.add_post(path, handler)
+        else:
+            app.router.add_get(path, handler)
     return app

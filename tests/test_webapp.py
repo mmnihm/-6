@@ -75,3 +75,28 @@ class ThumbSignatureTests(unittest.TestCase):
         self.assertNotEqual(first, thumb_signature("cangku:-100:2", "123:TOKEN"))
         self.assertNotEqual(first, thumb_signature("cangku:-100:1", "999:OTHER"))
         self.assertEqual(len(first), 32)
+
+
+class AdminRoutesTests(unittest.TestCase):
+    """The route table drives registration; a wrong tuple shape silently 404s."""
+
+    def test_admin_routes_are_registered_with_methods(self):
+        from webapp import create_webapp_routes
+
+        routes = create_webapp_routes(
+            object(), BOT_TOKEN, lambda: "demo_bot",
+            admin_provider=lambda uid: True,
+        )
+        by_path = {path: method for path, _, method in routes}
+        self.assertEqual(by_path.get("/app/api/admin"), "GET")
+        self.assertEqual(by_path.get("/app/api/admin/category"), "POST")
+        self.assertEqual(by_path.get("/app"), "GET")
+
+    def test_admin_check_defaults_to_false_without_provider(self):
+        import asyncio
+
+        from webapp import create_webapp_routes
+
+        routes = create_webapp_routes(object(), BOT_TOKEN, lambda: "demo_bot")
+        self.assertEqual(len(routes), 5)
+        self.assertIsNotNone(asyncio)

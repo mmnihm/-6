@@ -9330,6 +9330,7 @@ async def main():
             lambda: BOT_USERNAME,
             membership_provider=get_membership_tier,
             thumb_provider=mini_app_thumbnail,
+            admin_provider=is_admin,
         )
         runner = web.AppRunner(catalog_app)
         await runner.setup()
