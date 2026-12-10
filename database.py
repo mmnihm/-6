@@ -2994,6 +2994,86 @@ class Database:
             )).fetchall()
             return {str(row["file_key"]) for row in rows}
 
+    async def get_file_message_location(self, file_key):
+        """Primary-channel message id for an entry, so its media can be previewed."""
+        try:
+            async with self.connect() as db:
+                row = await (await db.execute(
+                    "SELECT primary_message_id FROM files WHERE file_key=?",
+                    (str(file_key),),
+                )).fetchone()
+        except Exception:
+            return None
+        if not row:
+            return None
+        try:
+            value = int(row["primary_message_id"] or 0)
+        except (TypeError, ValueError):
+            return None
+        return value or None
+
+    async def backup_message_id_for(self, file_key):
+        try:
+            async with self.connect() as db:
+                row = await (await db.execute(
+                    "SELECT backup_message_id FROM files WHERE file_key=?",
+                    (str(file_key),),
+                )).fetchone()
+        except Exception:
+            return None
+        if not row:
+            return None
+        try:
+            value = int(row["backup_message_id"] or 0)
+        except (TypeError, ValueError):
+            return None
+        return value or None
+
+    async def backup_integrity_summary(self):
+        """Structural checks on the primary/backup copy pairing."""
+        async with self.connect() as db:
+            total = (await (await db.execute(
+                "SELECT COUNT(*) AS n FROM files"
+            )).fetchone())["n"]
+            no_backup = (await (await db.execute(
+                "SELECT COUNT(*) AS n FROM files "
+                "WHERE backup_message_id IS NULL OR backup_message_id<=0"
+            )).fetchone())["n"]
+            no_primary = (await (await db.execute(
+                "SELECT COUNT(*) AS n FROM files "
+                "WHERE primary_message_id IS NULL OR primary_message_id<=0"
+            )).fetchone())["n"]
+            latest = (await (await db.execute(
+                "SELECT MAX(created_at) AS at FROM files"
+            )).fetchone())["at"]
+        return {
+            "total": int(total or 0),
+            "missing_backup": int(no_backup or 0),
+            "missing_primary": int(no_primary or 0),
+            "latest": str(latest or ""),
+        }
+
+    async def sample_files_for_probe(self, limit=8):
+        """A small random spread of rows used to prove the backup copy still resolves."""
+        async with self.connect() as db:
+            rows = await (await db.execute(
+                "SELECT file_key, file_name, backup_message_id FROM files "
+                "ORDER BY random() LIMIT ?",
+                (int(limit),),
+            )).fetchall()
+        result = []
+        for row in rows:
+            try:
+                message_id = int(row["backup_message_id"] or 0)
+            except (TypeError, ValueError):
+                message_id = 0
+            result.append({
+                "key": str(row["file_key"]),
+                "name": str(row["file_name"]),
+                "message_id": message_id,
+            })
+        return result
+
     async def count_user_history(self, user_id, category=""):
         """How many files this member already received, optionally in one folder."""
         try:

@@ -392,23 +392,45 @@ def _pick_thumbnail(thumbs):
     return best[1] if best else None
 
 
+async def _miniapp_thumb_location(key):
+    """Where the media for this entry lives.
+
+    `cangku:` keys embed the channel themselves. Everything else was uploaded
+    by the bot, so its media sits at primary_message_id in the primary channel.
+    """
+    parts = str(key).split(":")
+    if len(parts) == 3 and parts[0] == "cangku":
+        try:
+            return int(parts[1]), int(parts[2])
+        except (TypeError, ValueError):
+            return None
+    try:
+        message_id = await db.get_file_message_location(str(key))
+        if not message_id:
+            return None
+        primary_id, _ = await get_storage_channels()
+    except Exception:
+        log.exception("Could not resolve thumbnail location for %s", key)
+        return None
+    if not primary_id:
+        return None
+    return int(primary_id), int(message_id)
+
+
 async def mini_app_thumbnail(file_key):
     """Return a cached JPEG thumbnail path for a catalog entry, or None.
 
-    Only `cangku:` entries carry a channel message location, so uploaded rows
-    fall back to the client-side media icon. Reads go through the scanner
+    Both `cangku:` entries and bot-uploaded rows resolve to a channel message,
+    so the icon fallback is now rare. Reads go through the scanner
     session (a bot cannot fetch channel history), are capped at two concurrent
     downloads, and misses are remembered for a week so a broken source does not
     turn into a retry loop.
     """
     key = str(file_key or "").strip()
-    parts = key.split(":")
-    if len(parts) != 3 or parts[0] != "cangku":
+    location = await _miniapp_thumb_location(key)
+    if location is None:
         return None
-    try:
-        chat_id, message_id = int(parts[1]), int(parts[2])
-    except (TypeError, ValueError):
-        return None
+    chat_id, message_id = location
 
     folder = _miniapp_thumb_folder()
     digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
@@ -4258,6 +4280,29 @@ def _prune_runtime_caches(now=None):
     return removed
 
 
+async def probe_backup_copy(file_key):
+    """Re-fetch one file's backup copy and report whether it still exists."""
+    try:
+        row = await db.backup_message_id_for(file_key)
+    except Exception:
+        log.exception("Backup probe could not read file %s", file_key)
+        return "error"
+    if not row:
+        return "missing"
+    _, backup_chat_id = await get_storage_channels()
+    client = scanner
+    if not backup_chat_id or client is None or not getattr(client, "is_connected", False):
+        return "error"
+    try:
+        message = await client.get_messages(int(backup_chat_id), int(row))
+    except Exception:
+        log.debug("Backup probe lookup failed for %s", file_key)
+        return "error"
+    if message is None or getattr(message, "empty", False):
+        return "missing"
+    return "ok"
+
+
 async def settings_retention_worker():
     """Drop stale page cursors and CAPTCHA state so the settings table stays bounded."""
     while True:
@@ -7565,7 +7610,10 @@ async def user_catalog_callback_handler(client, query):
                     lines.append(f"⏭ 之前已领过、未重复发送：{already} 个")
                 if skipped:
                     lines.append(f"⚠️ 多次失败已跳过：{skipped} 个")
-                lines.append(f"📊 领取进度：{next_offset}/{max(total, next_offset)}")
+                done_total = max(total, next_offset)
+                lines.append(f"📊 领取进度：{next_offset}/{done_total}")
+                if has_more:
+                    lines.append(f"📦 本目录还剩：{max(0, done_total - next_offset)} 个")
                 if already and not sent and not failed:
                     lines.append(
                         "\n上面这些资源你之前已经领取过，机器人不会重复发送，"
@@ -9361,6 +9409,7 @@ async def main():
             membership_provider=get_membership_tier,
             thumb_provider=mini_app_thumbnail,
             admin_provider=is_admin,
+            backup_probe=probe_backup_copy,
         )
         runner = web.AppRunner(catalog_app)
         await runner.setup()

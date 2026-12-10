@@ -9,6 +9,7 @@ from an anonymous web visitor without any extra login.
 import hashlib
 import hmac
 import json
+import logging
 import time
 from urllib.parse import parse_qsl, quote
 
@@ -18,6 +19,8 @@ PAGE_SIZE = 30
 # Telegram re-signs init data on every launch; anything older than a day is
 # treated as a replayed payload.
 INIT_DATA_MAX_AGE = 86400
+_log = logging.getLogger("member-cloud.webapp")
+
 RATE_LIMIT_WINDOW = 60
 RATE_LIMIT_MAX = 120
 # The Mini App reaches us through Funnel/Docker NAT, so request.remote is the
@@ -26,6 +29,7 @@ RATE_LIMIT_MAX = 120
 RATE_LIMIT_IP_MAX = 600
 RATE_LIMIT_THUMB_MAX = 1200
 RATE_LIMIT_BUCKETS_MAX = 5000
+SLOW_REQUEST_SECONDS = 1.0
 _rate_buckets = {}
 
 
@@ -290,7 +294,13 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
       <div class="stat"><b id="admFiles">—</b><span>资源总数</span></div>
       <div class="stat"><b id="admActive">—</b><span>今日活跃</span></div>
     </div>
-    <div class="sechead" style="margin-top:18px"><h2>目录简介</h2><span class="link">改完点保存即生效</span></div>
+    <div class="sechead" style="margin-top:18px"><h2>备份可用性</h2><span class="link" id="bkmeta"></span></div>
+    <div class="arow">
+      <div class="ahead"><b id="bkstate">还没有抽检</b><span id="bkcount"></span></div>
+      <div class="fdesc" id="bkdesc">从备份频道随机取 8 个文件，确认备份里的东西真的还能取出来。服务器上备份跑得再勤，也要能还原才算数。</div>
+      <div class="abtns"><button class="abtn" id="bkrun">抽检备份</button></div>
+    </div>
+    <div class="sechead" style="margin-top:18px"><h2>目录管理</h2><span class="link">改完点保存即生效</span></div>
     <div id="admCats"><div class="empty">正在加载…</div></div>
     <div class="rows" style="margin-top:14px">
       <button class="row" id="admBot"><span>上传 / 备份 / 验证码等设置</span><span class="go2">›</span></button>
@@ -458,8 +468,11 @@ function adminRow(c){
   return '<div class="arow">'
     + '<div class="ahead"><b>' + esc(c.name) + '</b><span>' + (c.count || 0) + ' 项</span></div>'
     + '<textarea class="ata" rows="2" spellcheck="false" placeholder="给这个目录写一句简介">' + esc(c.description || "") + '</textarea>'
+    + '<input class="ata" style="margin-top:8px" data-rename="' + esc(c.name) + '" placeholder="要改名就填新目录名，不填不动">'
     + '<div class="abtns"><button class="abtn" data-save="' + esc(c.name) + '">保存简介</button>'
-    + '<button class="abtn ghost" data-copy="' + esc(link) + '">复制目录链接</button></div>'
+    + '<button class="abtn ghost" data-rename-btn="' + esc(c.name) + '">改名</button></div>'
+    + '<div class="abtns"><button class="abtn ghost" data-copy="' + esc(link) + '">复制目录链接</button>'
+    + '<button class="abtn ghost" data-del="' + esc(c.name) + '">删除空目录</button></div>'
     + '</div>';
 }
 function loadAdmin(){
@@ -503,6 +516,67 @@ function loadAdmin(){
             btn.disabled = false; btn.textContent = "保存失败";
             setTimeout(function(){ btn.textContent = "保存简介"; }, 1600);
           });
+        });
+      });
+      $("admCats").querySelectorAll("[data-rename-btn]").forEach(function(btn){
+        btn.addEventListener("click", function(){
+          haptic();
+          var row = btn.closest(".arow");
+          var input = row.querySelector("[data-rename]");
+          var newName = (input.value || "").trim();
+          if(!newName){ btn.textContent = "先填新名"; setTimeout(function(){ btn.textContent = "改名"; }, 1600); return; }
+          btn.disabled = true; btn.textContent = "改名中…";
+          fetch("/app/api/admin/category/rename", {
+            method:"POST",
+            headers:{"Content-Type":"application/json", "X-Telegram-Init-Data":initData},
+            body: JSON.stringify({name: btn.dataset.renameBtn, new_name: newName})
+          }).then(function(r){ return r.json(); }).then(function(res){
+            if(res && res.ok){
+              btn.textContent = "已改名";
+              state.adminLoaded = false;
+              load(true);
+              setTimeout(loadAdmin, 400);
+            } else {
+              btn.disabled = false;
+              btn.textContent = (res && res.error) ? "失败" : "失败";
+              if(tg && tg.showAlert && res && res.error){ tg.showAlert(res.error); }
+              setTimeout(function(){ btn.textContent = "改名"; }, 1800);
+            }
+          }).catch(function(){
+            btn.disabled = false; btn.textContent = "改名失败";
+            setTimeout(function(){ btn.textContent = "改名"; }, 1800);
+          });
+        });
+      });
+      $("admCats").querySelectorAll("[data-del]").forEach(function(btn){
+        btn.addEventListener("click", function(){
+          haptic();
+          var name = btn.dataset.del;
+          var doIt = function(){
+            btn.disabled = true; btn.textContent = "删除中…";
+            fetch("/app/api/admin/category/delete", {
+              method:"POST",
+              headers:{"Content-Type":"application/json", "X-Telegram-Init-Data":initData},
+              body: JSON.stringify({name: name})
+            }).then(function(r){ return r.json(); }).then(function(res){
+              if(res && res.ok){
+                btn.textContent = "已删除";
+                state.adminLoaded = false;
+                load(true);
+                setTimeout(loadAdmin, 400);
+              } else {
+                btn.disabled = false; btn.textContent = "删除空目录";
+                if(tg && tg.showAlert && res && res.error){ tg.showAlert(res.error); }
+              }
+            }).catch(function(){
+              btn.disabled = false; btn.textContent = "删除空目录";
+            });
+          };
+          if(tg && tg.showConfirm){
+            tg.showConfirm("删除目录「" + name + "」？只有空目录可以删除。", function(ok){ if(ok) doIt(); });
+          } else if(window.confirm("删除目录「" + name + "」？只有空目录可以删除。")) {
+            doIt();
+          }
         });
       });
       $("admCats").querySelectorAll("[data-copy]").forEach(function(btn){
@@ -705,6 +779,34 @@ $("fback").addEventListener("click", function(){
   setTab("home");
   load(true);
 });
+$("bkrun").addEventListener("click", function(){
+  haptic();
+  var btn = $("bkrun");
+  btn.disabled = true; btn.textContent = "抽检中…";
+  $("bkstate").textContent = "正在抽查备份…";
+  fetch("/app/api/admin/backup", {headers:{"X-Telegram-Init-Data":initData}, cache:"no-store"})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      btn.disabled = false; btn.textContent = "再抽检一次";
+      if(!d || !d.ok){ $("bkstate").textContent = (d && d.error) || "抽检失败"; return; }
+      var bad = (d.checked || 0) - (d.healthy || 0);
+      $("bkstate").textContent = bad > 0
+        ? ("抽检 " + d.checked + " 个，可用 " + d.healthy + " 个，异常 " + bad + " 个")
+        : ("抽检 " + d.checked + " 个，全部可用");
+      $("bkcount").textContent = "共 " + (d.total || 0) + " 项";
+      var lines = [];
+      lines.push("缺备份记录：" + (d.missing_backup || 0) + " 项 · 缺主存储记录：" + (d.missing_primary || 0) + " 项");
+      if(d.samples && d.samples.length){
+        var badOnes = d.samples.filter(function(x){ return x.state !== "ok"; });
+        if(badOnes.length){ lines.push("取不到的样例：" + badOnes.map(function(x){ return x.name; }).join("、")); }
+      }
+      $("bkdesc").textContent = lines.join("\n");
+    })
+    .catch(function(){
+      btn.disabled = false; btn.textContent = "抽检备份";
+      $("bkstate").textContent = "网络异常，稍后再试";
+    });
+});
 $("admBot").addEventListener("click", function(){
   haptic();
   if(!state.bot) return;
@@ -740,7 +842,7 @@ if(!initData){
 </html>"""
 
 
-def create_webapp_routes(database, bot_token, username_provider, membership_provider=None, thumb_provider=None, admin_provider=None):
+def create_webapp_routes(database, bot_token, username_provider, membership_provider=None, thumb_provider=None, admin_provider=None, backup_probe=None):
     """Return (path, handler) pairs to attach to the catalog aiohttp app."""
 
     async def page_handler(request):
@@ -838,7 +940,117 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
         )
 
+    async def admin_category_rename_api(request):
+        verified = verify_init_data(
+            request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data"),
+            bot_token,
+        )
+        if verified is None:
+            return web.json_response({"ok": False, "error": "请在 Telegram 内打开"}, status=401)
+        if not await _is_admin(verified):
+            return web.json_response({"ok": False, "error": "仅管理员可用"}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        old_name = str(payload.get("name") or "").strip()[:120]
+        new_name = str(payload.get("new_name") or "").strip()[:120]
+        if not old_name or not new_name:
+            return web.json_response({"ok": False, "error": "目录名不能为空"}, status=400)
+        if old_name == new_name:
+            return web.json_response({"ok": True, "name": new_name})
+        try:
+            renamed = await database.rename_category(old_name, new_name)
+        except Exception:
+            return web.json_response({"ok": False, "error": "改名失败，可能重名"}, status=500)
+        if not renamed:
+            return web.json_response({"ok": False, "error": "改名失败，可能已存在同名目录"}, status=409)
+        return web.json_response({"ok": True, "name": new_name})
+
+    async def admin_category_delete_api(request):
+        verified = verify_init_data(
+            request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data"),
+            bot_token,
+        )
+        if verified is None:
+            return web.json_response({"ok": False, "error": "请在 Telegram 内打开"}, status=401)
+        if not await _is_admin(verified):
+            return web.json_response({"ok": False, "error": "仅管理员可用"}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        name = str(payload.get("name") or "").strip()[:120]
+        if not name:
+            return web.json_response({"ok": False, "error": "缺少目录名"}, status=400)
+        # Only empty folders may be removed here: deleting a folder that still
+        # holds resources would orphan files with no way back from the phone.
+        try:
+            remaining = await database.count_category_files(name)
+        except Exception:
+            return web.json_response({"ok": False, "error": "读取目录失败"}, status=500)
+        if remaining:
+            return web.json_response(
+                {"ok": False, "error": "目录里还有 %s 项资源，请先清空" % remaining},
+                status=409,
+            )
+        try:
+            removed = await database.delete_empty_category(name)
+        except Exception:
+            return web.json_response({"ok": False, "error": "删除失败"}, status=500)
+        if not removed:
+            return web.json_response({"ok": False, "error": "删除失败，目录可能已不存在"}, status=404)
+        return web.json_response({"ok": True})
+
+    async def admin_backup_check_api(request):
+        verified = verify_init_data(
+            request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data"),
+            bot_token,
+        )
+        if verified is None:
+            return web.json_response({"ok": False, "error": "请在 Telegram 内打开"}, status=401)
+        if not await _is_admin(verified):
+            return web.json_response({"ok": False, "error": "仅管理员可用"}, status=403)
+        try:
+            summary = await database.backup_integrity_summary()
+        except Exception:
+            return web.json_response({"ok": False, "error": "读取统计失败"}, status=500)
+        samples = []
+        if backup_probe is not None:
+            try:
+                rows = await database.sample_files_for_probe(8)
+            except Exception:
+                rows = []
+            for row in rows:
+                try:
+                    state = backup_probe(row["key"])
+                    if hasattr(state, "__await__"):
+                        state = await state
+                except Exception:
+                    state = "error"
+                samples.append({"name": row["name"], "state": str(state)})
+        checked = len(samples)
+        healthy = sum(1 for item in samples if item["state"] == "ok")
+        return web.json_response(
+            {
+                "ok": True,
+                "total": summary["total"],
+                "missing_backup": summary["missing_backup"],
+                "missing_primary": summary["missing_primary"],
+                "latest": summary["latest"],
+                "checked": checked,
+                "healthy": healthy,
+                "samples": samples,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def catalog_api(request):
+        started = time.monotonic()
         retry_after = _rate_limited(request.remote or "unknown", time.monotonic(), RATE_LIMIT_IP_MAX)
         if retry_after:
             return _too_many(retry_after)
@@ -945,6 +1157,12 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 "share_key": share_keys.get(str(name), ""),
             })
 
+        elapsed = time.monotonic() - started
+        if elapsed > SLOW_REQUEST_SECONDS:
+            _log.warning(
+                "Slow catalog query: %.2fs q=%r category=%r rows=%s total=%s",
+                elapsed, query, category, len(files), total,
+            )
         return web.json_response(
             {
                 "ok": True,
@@ -997,12 +1215,15 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
         ("/app/thumb", thumb_handler, "GET"),
         ("/app/api/admin", admin_api, "GET"),
         ("/app/api/admin/category", admin_category_api, "POST"),
+        ("/app/api/admin/category/rename", admin_category_rename_api, "POST"),
+        ("/app/api/admin/category/delete", admin_category_delete_api, "POST"),
+        ("/app/api/admin/backup", admin_backup_check_api, "GET"),
     ]
 
 
-def register_webapp(app, database, bot_token, username_provider, membership_provider=None, thumb_provider=None, admin_provider=None):
+def register_webapp(app, database, bot_token, username_provider, membership_provider=None, thumb_provider=None, admin_provider=None, backup_probe=None):
     for path, handler, method in create_webapp_routes(
-        database, bot_token, username_provider, membership_provider, thumb_provider, admin_provider
+        database, bot_token, username_provider, membership_provider, thumb_provider, admin_provider, backup_probe
     ):
         if method == "POST":
             app.router.add_post(path, handler)

@@ -98,7 +98,7 @@ class AdminRoutesTests(unittest.TestCase):
         from webapp import create_webapp_routes
 
         routes = create_webapp_routes(object(), BOT_TOKEN, lambda: "demo_bot")
-        self.assertEqual(len(routes), 5)
+        self.assertEqual(len(routes), 8)
         self.assertIsNotNone(asyncio)
 
 
@@ -125,3 +125,127 @@ class RateLimitTests(unittest.TestCase):
         self.assertIsNone(w._rate_limited("u:3", 100.0, limit=1))
         self.assertIsNotNone(w._rate_limited("u:3", 130.0, limit=1))
         self.assertIsNone(w._rate_limited("u:3", 161.0, limit=1))
+
+
+class _StubDB:
+    """Just enough database surface for the admin endpoints."""
+
+    def __init__(self):
+        self.renamed = []
+        self.deleted = []
+
+    async def stats(self):
+        return (12, 340, 0, 0)
+
+    async def activity_stats(self):
+        return {"day": 3, "week": 9}
+
+    async def list_categories(self):
+        return [{"category": "电影", "file_count": 7, "description": "d", "share_key": "abc"}]
+
+    async def set_category_description(self, name, description):
+        return True
+
+    async def rename_category(self, old, new):
+        self.renamed.append((old, new))
+        return True
+
+    async def count_category_files(self, name):
+        return 0
+
+    async def delete_empty_category(self, name):
+        self.deleted.append(name)
+        return True
+
+    async def backup_integrity_summary(self):
+        return {"total": 340, "missing_backup": 0, "missing_primary": 0, "latest": "2026-12-01"}
+
+    async def sample_files_for_probe(self, limit=8):
+        return [{"key": "k1", "name": "样例", "message_id": 5}]
+
+
+class AdminEndpointTests(unittest.TestCase):
+    """Admin endpoints must refuse non-admins before touching any data."""
+
+    def _client(self, is_admin_value):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        import webapp
+
+        db = _StubDB()
+        app = web.Application()
+        webapp.register_webapp(
+            app, db, BOT_TOKEN, lambda: "demo_bot",
+            admin_provider=lambda uid: is_admin_value,
+            backup_probe=lambda key: "ok",
+        )
+        return TestClient(TestServer(app)), db
+
+    def _headers(self):
+        return {"X-Telegram-Init-Data": sign(base_fields())}
+
+    def test_non_admin_gets_403(self):
+        import asyncio
+
+        async def run():
+            client, db = self._client(False)
+            await client.start_server()
+            try:
+                resp = await client.get("/app/api/admin", headers=self._headers())
+                self.assertEqual(resp.status, 403)
+                resp = await client.post(
+                    "/app/api/admin/category/rename",
+                    json={"name": "电影", "new_name": "剧集"},
+                    headers=self._headers(),
+                )
+                self.assertEqual(resp.status, 403)
+                self.assertEqual(db.renamed, [])
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+    def test_admin_can_read_and_rename(self):
+        import asyncio
+
+        async def run():
+            client, db = self._client(True)
+            await client.start_server()
+            try:
+                resp = await client.get("/app/api/admin", headers=self._headers())
+                self.assertEqual(resp.status, 200)
+                body = await resp.json()
+                self.assertEqual(body["users"], 12)
+                self.assertEqual(body["categories"][0]["share_key"], "abc")
+
+                resp = await client.post(
+                    "/app/api/admin/category/rename",
+                    json={"name": "电影", "new_name": "剧集"},
+                    headers=self._headers(),
+                )
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(db.renamed, [("电影", "剧集")])
+
+                resp = await client.get("/app/api/admin/backup", headers=self._headers())
+                self.assertEqual(resp.status, 200)
+                body = await resp.json()
+                self.assertEqual(body["healthy"], 1)
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+    def test_missing_init_data_is_rejected(self):
+        import asyncio
+
+        async def run():
+            client, db = self._client(True)
+            await client.start_server()
+            try:
+                resp = await client.get("/app/api/admin")
+                self.assertEqual(resp.status, 401)
+            finally:
+                await client.close()
+
+        asyncio.run(run())
