@@ -4303,6 +4303,15 @@ async def probe_backup_copy(file_key):
     return "ok"
 
 
+async def _ensure_search_index():
+    """Build the search index after startup so startup never waits on it."""
+    result = await db.ensure_search_index()
+    if result == "ok":
+        log.info("Catalog search index ready")
+    elif result != "skipped":
+        log.warning("Catalog search index unavailable (%s); search will scan", result)
+
+
 async def settings_retention_worker():
     """Drop stale page cursors and CAPTCHA state so the settings table stays bounded."""
     while True:
@@ -9399,6 +9408,7 @@ async def main():
         log.info("Durable scanner caption worker started")
         retention_task = spawn_background("settings-retention", settings_retention_worker())
         log.info("Settings retention worker started")
+        spawn_background("search-index", _ensure_search_index())
 
         catalog_app = create_catalog_app(db, lambda: BOT_USERNAME)
         webapp_module.register_webapp(

@@ -897,3 +897,23 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchIndexTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db = Database(os.path.join(self.temp_dir.name, "idx.db"))
+        await self.db.initialize()
+
+    async def asyncTearDown(self):
+        self.temp_dir.cleanup()
+
+    async def test_sqlite_skips_the_postgres_only_index(self):
+        # The trigram index is a PostgreSQL optimisation; on SQLite it must be a
+        # quiet no-op instead of an error that could break startup.
+        self.assertEqual(await self.db.ensure_search_index(), "skipped")
+
+    def test_postgres_adapter_exposes_rollback(self):
+        # Startup used to call db.rollback() on a failed CREATE EXTENSION; the
+        # adapter lacked it, so the AttributeError killed the whole process.
+        self.assertTrue(hasattr(PostgresCompat, "rollback"))

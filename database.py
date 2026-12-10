@@ -158,6 +158,9 @@ class PostgresCompat:
     async def commit(self):
         await self.connection.commit()
 
+    async def rollback(self):
+        await self.connection.rollback()
+
 
 class Database:
     def __init__(self, path: str, database_url: str = ""):
@@ -220,6 +223,28 @@ class Database:
             yield db
         finally:
             await db.close()
+
+    async def ensure_search_index(self):
+        """Create the trigram index used by catalog search.
+
+        Deliberately outside initialize(): building it needs a ShareLock on
+        `files` and the CREATE EXTENSION privilege, and neither is worth
+        blocking startup for. Every failure here is cosmetic — search still
+        returns correct results, just by scanning.
+        """
+        if not self.uses_postgres:
+            return "skipped"
+        try:
+            async with self.connect() as db:
+                await db.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+                await db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_files_name_trgm "
+                    "ON files USING gin (file_name gin_trgm_ops)"
+                )
+                await db.commit()
+            return "ok"
+        except Exception as exc:
+            return "failed: %s" % type(exc).__name__
 
     async def _import_legacy_sqlite(self):
         """Import an existing local SQLite database once; never overwrite PG rows."""
@@ -642,18 +667,6 @@ class Database:
                 ON files(source_fingerprint)
                 WHERE source_fingerprint IS NOT NULL
             """)
-            # Search uses LIKE '%token%', which no B-tree can serve. A trigram
-            # index turns those scans into index lookups; if the contrib module
-            # is unavailable the search keeps working, just without the speedup.
-            try:
-                await db.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-                await db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_files_name_trgm "
-                    "ON files USING gin (file_name gin_trgm_ops)"
-                )
-                await db.commit()
-            except Exception:
-                await db.rollback()
             stats_migration = await (await db.execute(
                 "SELECT value FROM settings WHERE key='category_stats_v1'"
             )).fetchone()

@@ -603,6 +603,7 @@ function loadAdmin(){
 function fileCard(f){
   var icon = ICONS[String(f.media_type||"").toLowerCase()] || "📦";
   var tags = '<span class="tag hl">'+esc(f.category||"未分类")+'</span>';
+  if(f.claimed) tags += '<span class="tag done">已领取</span>';
   if(f.album_size > 1) tags += '<span class="tag">相册 '+f.album_size+' 项</span>';
   if(f.date) tags += '<span class="tag">'+esc(f.date)+'</span>';
   var thumb = f.thumb ? '<img class="thumb" loading="lazy" decoding="async" src="'+esc(f.thumb)+'" alt="" onerror="this.remove()">' : "";
@@ -1118,6 +1119,15 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             except Exception:
                 tier = None
 
+        user_id = int(user.get("id") or 0)
+        claimed_keys = set()
+        try:
+            page_keys = [str(row["file_key"]) for row in rows]
+            if page_keys:
+                claimed_keys = await database.get_user_history_keys(user_id, page_keys)
+        except Exception:
+            claimed_keys = set()
+
         files = []
         for row in rows:
             try:
@@ -1138,6 +1148,7 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 "album_size": int(row["album_size"] or 1),
                 "link": f"https://t.me/{username}?start=file_{key}",
                 "thumb": thumb_url,
+                "claimed": str(key) in claimed_keys,
             })
 
         categories_payload = []
@@ -1176,6 +1187,7 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 "bot": f"https://t.me/{username}",
                 "admin": await _is_admin(verified),
                 "total": total,
+                "claimed_total": await database.count_user_history(user_id, category),
                 "page": page,
                 "pages": pages,
                 "categories": categories_payload,
