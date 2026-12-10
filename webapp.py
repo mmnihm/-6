@@ -839,7 +839,7 @@ $("bkrun").addEventListener("click", function(){
         var badOnes = d.samples.filter(function(x){ return x.state !== "ok"; });
         if(badOnes.length){ lines.push("取不到的样例：" + badOnes.map(function(x){ return x.name; }).join("、")); }
       }
-      $("bkdesc").textContent = lines.join("\n");
+      $("bkdesc").textContent = lines.join(String.fromCharCode(10));
     })
     .catch(function(){
       btn.disabled = false; btn.textContent = "抽检备份";

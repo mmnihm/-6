@@ -249,3 +249,31 @@ class AdminEndpointTests(unittest.TestCase):
                 await client.close()
 
         asyncio.run(run())
+
+
+class MiniAppScriptTests(unittest.TestCase):
+    """A stray escape in APP_HTML silently kills the whole page at parse time."""
+
+    def _blocks(self):
+        import re
+
+        import webapp
+
+        return re.findall(r"<script>(.*?)</script>", webapp.APP_HTML, re.S)
+
+    def test_script_blocks_have_balanced_quotes_per_line(self):
+        # Python turns "\n" inside the APP_HTML literal into a real newline,
+        # which splits a JS string literal and throws
+        # "Uncaught SyntaxError: Invalid or unexpected token" in the client.
+        broken = []
+        for index, block in enumerate(self._blocks()):
+            for number, line in enumerate(block.splitlines(), 1):
+                if line.count('"') % 2 or line.count("'") % 2:
+                    broken.append((index, number, line.strip()[:70]))
+        self.assertEqual(broken, [])
+
+    def test_watchdog_runs_before_the_app_script(self):
+        blocks = self._blocks()
+        self.assertGreaterEqual(len(blocks), 2)
+        self.assertIn("window.onerror", blocks[0])
+        self.assertIn("__mc6boot", blocks[1])
