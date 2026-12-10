@@ -171,6 +171,7 @@ main{padding:14px 16px calc(var(--navh) + 26px + env(safe-area-inset-bottom,0px)
 .fmeta{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
 .tag{padding:2px 7px;border-radius:6px;background:var(--panel2);color:var(--muted);font-size:10.5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag.hl{color:var(--accent);background:var(--soft);font-weight:600}
+.tag.done{color:#12946A;background:rgba(18,148,106,.12);font-weight:600}
 .go{flex:0 0 auto;color:var(--muted);opacity:.7;font-size:16px}
 .more{width:100%;margin:14px 0 4px;padding:13px;border-radius:14px;border:1px dashed var(--line);background:var(--panel);color:var(--text);font:inherit;font-size:13.5px}
 .more:disabled{opacity:.55}
@@ -643,7 +644,11 @@ function load(reset){
     if(state.tab === "folder"){
       $("foldermeta").textContent = data.total ? (data.total.toLocaleString() + " 项 · " + data.page + "/" + data.pages + " 页") : "";
       var meta = state.catMeta[state.cat] || {};
-      if(meta.count) $("fcount").textContent = meta.count.toLocaleString() + " 项资源";
+      var got = Number(data.claimed_total || 0);
+      var all = Number(meta.count || 0);
+      $("fcount").textContent = all
+        ? (all.toLocaleString() + " 项资源 · 已领 " + got.toLocaleString())
+        : (got ? ("已领 " + got.toLocaleString() + " 项") : "暂无资源");
       if(meta.description && meta.description !== $("fdesc").textContent){ $("fdesc").textContent = meta.description; }
       if(state.folderLink){ $("fget").disabled = false; }
     }

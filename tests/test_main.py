@@ -65,3 +65,46 @@ class ThumbnailSelectionTests(unittest.TestCase):
     def test_empty_thumbs_returns_none(self):
         self.assertIsNone(main._pick_thumbnail(None))
         self.assertIsNone(main._pick_thumbnail([]))
+
+
+class RuntimeCachePruneTests(unittest.TestCase):
+    """Expired cache entries must not accumulate for the process lifetime."""
+
+    def setUp(self):
+        main.membership_cache.clear()
+        main.upload_status_messages.clear()
+        main.captcha_callback_locks.clear()
+
+    def tearDown(self):
+        self.setUp()
+
+    def test_expired_membership_entries_are_dropped(self):
+        main.membership_cache[1] = (50.0, "会员")   # expired at now=100
+        main.membership_cache[2] = (150.0, "会员")  # still valid
+        removed = main._prune_runtime_caches(now=100.0)
+        self.assertEqual(removed, 1)
+        self.assertNotIn(1, main.membership_cache)
+        self.assertIn(2, main.membership_cache)
+
+    def test_upload_progress_keeps_newest_fifty(self):
+        for user_id in range(60):
+            main.upload_status_messages[user_id] = object()
+        main._prune_runtime_caches(now=100.0)
+        self.assertEqual(len(main.upload_status_messages), 50)
+        self.assertNotIn(0, main.upload_status_messages)
+        self.assertIn(59, main.upload_status_messages)
+
+    def test_captcha_locks_are_capped_and_held_locks_survive(self):
+        class FakeLock:
+            def __init__(self, held):
+                self._held = held
+
+            def locked(self):
+                return self._held
+
+        main.captcha_callback_locks[0] = FakeLock(True)
+        for user_id in range(1, 600):
+            main.captcha_callback_locks[user_id] = FakeLock(False)
+        main._prune_runtime_caches(now=100.0)
+        self.assertEqual(len(main.captcha_callback_locks), 1)
+        self.assertIn(0, main.captcha_callback_locks)

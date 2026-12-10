@@ -4231,6 +4231,33 @@ async def find_deleted_source_messages(chat_id, message_ids):
     return [message_id for message_id in requested if message_id not in found_ids]
 
 
+def _prune_runtime_caches(now=None):
+    """Keep the in-process dictionaries bounded.
+
+    membership_cache already expires logically, but expired entries were never
+    removed, so a long-running process kept growing. Locks and upload progress
+    are per user and equally unbounded; both get a hard cap.
+    """
+    now = asyncio.get_running_loop().time() if now is None else now
+    removed = 0
+    for user_id, entry in list(membership_cache.items()):
+        try:
+            if entry[0] <= now:
+                membership_cache.pop(user_id, None)
+                removed += 1
+        except (TypeError, IndexError):
+            membership_cache.pop(user_id, None)
+            removed += 1
+    if len(upload_status_messages) > 50:
+        for user_id in list(upload_status_messages.keys())[:-50]:
+            upload_status_messages.pop(user_id, None)
+    if len(captcha_callback_locks) > 500:
+        for user_id, lock in list(captcha_callback_locks.items()):
+            if not lock.locked():
+                captcha_callback_locks.pop(user_id, None)
+    return removed
+
+
 async def settings_retention_worker():
     """Drop stale page cursors and CAPTCHA state so the settings table stays bounded."""
     while True:
@@ -4240,6 +4267,9 @@ async def settings_retention_worker():
             )
             if removed:
                 log.info("Purged %s stale per-user setting rows", removed)
+            pruned = _prune_runtime_caches()
+            if pruned:
+                log.debug("Pruned %s expired membership cache entries", pruned)
         except Exception:
             log.exception("Setting retention pass failed")
         await asyncio.sleep(SETTING_CLEANUP_INTERVAL)

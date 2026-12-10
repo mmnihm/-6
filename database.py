@@ -642,6 +642,18 @@ class Database:
                 ON files(source_fingerprint)
                 WHERE source_fingerprint IS NOT NULL
             """)
+            # Search uses LIKE '%token%', which no B-tree can serve. A trigram
+            # index turns those scans into index lookups; if the contrib module
+            # is unavailable the search keeps working, just without the speedup.
+            try:
+                await db.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+                await db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_files_name_trgm "
+                    "ON files USING gin (file_name gin_trgm_ops)"
+                )
+                await db.commit()
+            except Exception:
+                await db.rollback()
             stats_migration = await (await db.execute(
                 "SELECT value FROM settings WHERE key='category_stats_v1'"
             )).fetchone()
@@ -2981,6 +2993,26 @@ class Database:
                 [int(user_id), *keys],
             )).fetchall()
             return {str(row["file_key"]) for row in rows}
+
+    async def count_user_history(self, user_id, category=""):
+        """How many files this member already received, optionally in one folder."""
+        try:
+            async with self.connect() as db:
+                if category:
+                    row = await (await db.execute(
+                        "SELECT COUNT(*) AS n FROM user_history h "
+                        "JOIN files f ON f.file_key=h.file_key "
+                        "WHERE h.user_id=? AND f.category=?",
+                        (int(user_id), str(category)),
+                    )).fetchone()
+                else:
+                    row = await (await db.execute(
+                        "SELECT COUNT(*) AS n FROM user_history WHERE user_id=?",
+                        (int(user_id),),
+                    )).fetchone()
+                return int((row["n"] if row else 0) or 0)
+        except Exception:
+            return 0
 
     async def record_history(self, user_id, file_key):
         async with self.connect() as db:
