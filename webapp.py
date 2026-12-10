@@ -342,7 +342,34 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
 <button id="totop" aria-label="回到顶部">↑</button>
 
 <script>
+/* Runs before the app script so a crash there still has a witness. */
+window.onerror = function (message, source, line) {
+  try {
+    var el = document.getElementById("sub");
+    if (el) el.textContent = "脚本错误：" + message + " @" + line;
+  } catch (e) {}
+  return false;
+};
+window.addEventListener("unhandledrejection", function (event) {
+  try {
+    var el = document.getElementById("sub");
+    var reason = event.reason || {};
+    if (el) el.textContent = "请求异常：" + (reason.message || reason);
+  } catch (e) {}
+});
+setTimeout(function () {
+  if (window.__mc6boot) return;
+  try {
+    var el = document.getElementById("sub");
+    if (el && el.textContent.indexOf("加载中") >= 0) {
+      el.textContent = "脚本未执行：浏览器拦了脚本或解析失败";
+    }
+  } catch (e) {}
+}, 15000);
+</script>
+<script>
 var tg = window.Telegram && window.Telegram.WebApp;
+window.__mc6boot = true;
 var initData = tg ? tg.initData : "";
 var HOME_CATS = 6;
 var state = {q:"", cat:"", page:1, pages:1, loading:false, total:0, cats:[], files:[], tab:"home", loaded:false, bot:"", admin:false, adminLoaded:false};
