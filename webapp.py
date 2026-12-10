@@ -120,18 +120,18 @@ APP_HTML = """<!doctype html>
 <title>会员资源库</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#F5F7FA;--panel:#FFFFFF;--panel2:#EEF1F6;--text:#141A22;--muted:#6B7785;--line:rgba(16,24,40,.08);--accent:#3B6FE0;--accent2:#2C55B8;--soft:rgba(59,111,224,.10);--shadow:0 6px 18px rgba(16,24,40,.07);--radius:18px}
+:root{--bg:#F5F7FA;--panel:#FFFFFF;--panel2:#EEF1F6;--text:#141A22;--muted:#6B7785;--line:rgba(16,24,40,.08);--accent:#3B6FE0;--soft:rgba(59,111,224,.10);--shadow:0 6px 18px rgba(16,24,40,.07);--navh:62px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,"PingFang SC","Segoe UI",Roboto,sans-serif;overscroll-behavior-y:contain}
 .wrap{max-width:720px;margin:0 auto}
-header{position:sticky;top:0;z-index:20;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 10px;background:var(--bg);border-bottom:1px solid transparent;transition:border-color .2s,box-shadow .2s}
-header.stuck{border-bottom-color:var(--line);box-shadow:0 4px 16px -12px rgba(16,24,40,.35)}
+header{position:sticky;top:0;z-index:20;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 10px;background:var(--bg);border-bottom:1px solid transparent;transition:border-color .2s}
+header.stuck{border-bottom-color:var(--line)}
 .brandrow{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
 .mark{flex:0 0 32px;width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(140deg,#6E9BFF,#3B6FE0);color:#fff;font-size:15px;font-weight:800;box-shadow:0 6px 14px -8px rgba(59,111,224,.9)}
 .titles{min-width:0}
 h1{margin:0;font-size:18px;font-weight:700;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sub{margin-top:2px;color:var(--muted);font-size:12px}
+.sub{margin-top:2px;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill{flex:0 0 auto;padding:4px 10px;border-radius:999px;font-size:11.5px;color:var(--muted);border:1px solid var(--line);background:var(--panel);white-space:nowrap}
 .pill.on{color:var(--accent);background:var(--soft);border-color:transparent;font-weight:600}
 .search{margin-top:12px;display:flex;align-items:center;gap:9px;height:44px;padding:0 12px;border-radius:14px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}
@@ -140,24 +140,27 @@ h1{margin:0;font-size:18px;font-weight:700;letter-spacing:.2px;white-space:nowra
 .search input::placeholder{color:var(--muted)}
 .clear{flex:0 0 auto;width:22px;height:22px;border-radius:50%;border:0;background:var(--panel2);color:var(--muted);font-size:12px;line-height:22px;padding:0;display:none}
 .clear.show{display:block}
-main{padding:14px 16px calc(96px + env(safe-area-inset-bottom,0px))}
+main{padding:14px 16px calc(var(--navh) + 26px + env(safe-area-inset-bottom,0px))}
+.view{display:none}
+.view.on{display:block}
 .sechead{display:flex;align-items:center;justify-content:space-between;margin:0 2px 10px}
 .sechead h2{margin:0;font-size:13.5px;font-weight:650;letter-spacing:.2px}
 .sechead .link{border:0;background:transparent;padding:0;color:var(--accent);font-size:12px;font-weight:600}
 .filterbar{display:flex;align-items:center;gap:8px;margin:0 2px 12px;padding:8px 12px;border-radius:12px;background:var(--soft);color:var(--accent);font-size:12.5px;font-weight:600}
 .filterbar button{margin-left:auto;border:0;background:transparent;color:var(--accent);font-size:15px;padding:0 2px;line-height:1}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .cat{position:relative;display:flex;flex-direction:column;text-align:left;padding:0;border-radius:16px;overflow:hidden;border:1px solid var(--line);background:var(--panel);color:inherit;font:inherit;box-shadow:var(--shadow)}
 .cat:active{transform:scale(.985)}
 .cat .cover{position:relative;height:64px;display:flex;align-items:flex-end;padding:10px 11px;color:#fff}
-.cat .cover .glyph{font-size:24px;font-weight:800;opacity:.95;letter-spacing:1px;text-shadow:0 2px 8px rgba(0,0,0,.18)}
+.cat .cover .glyph{font-size:24px;font-weight:800;opacity:.95;text-shadow:0 2px 8px rgba(0,0,0,.18)}
 .cat .cover .badge{position:absolute;top:9px;right:9px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.26);backdrop-filter:blur(6px);font-size:10.5px;font-weight:600;color:#fff}
 .cat .body{padding:9px 11px 11px}
-.cat .nm{font-size:13.5px;font-weight:650;line-height:1.35;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
-.cat .ds{margin-top:3px;color:var(--muted);font-size:11px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;min-height:15px}
-.cat.sel{border-color:transparent;box-shadow:0 0 0 2px var(--accent),var(--shadow)}
+.cat .nm{font-size:13.5px;font-weight:650;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cat .ds{margin-top:3px;color:var(--muted);font-size:11px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:15px}
+.cat.sel{box-shadow:0 0 0 2px var(--accent),var(--shadow)}
 .cat.sel::after{content:"✓";position:absolute;left:9px;top:9px;width:18px;height:18px;border-radius:50%;background:#fff;color:var(--accent);font-size:11px;font-weight:800;line-height:18px;text-align:center;box-shadow:0 2px 6px rgba(0,0,0,.16)}
-#list{display:flex;flex-direction:column;gap:10px}
+.expand{width:100%;margin:10px 0 22px;padding:12px;border-radius:14px;border:1px dashed var(--line);background:transparent;color:var(--accent);font:inherit;font-size:13px;font-weight:600}
+#list,#listMain{display:flex;flex-direction:column;gap:10px}
 .file{display:flex;align-items:center;gap:12px;width:100%;padding:10px;border-radius:16px;border:1px solid var(--line);background:var(--panel);color:inherit;font:inherit;text-align:left;box-shadow:var(--shadow)}
 .file:active{transform:scale(.988)}
 .ficon{position:relative;overflow:hidden;flex:0 0 52px;width:52px;height:52px;border-radius:13px;display:grid;place-items:center;font-size:22px;background:var(--panel2)}
@@ -171,8 +174,8 @@ main{padding:14px 16px calc(96px + env(safe-area-inset-bottom,0px))}
 .go{flex:0 0 auto;color:var(--muted);opacity:.7;font-size:16px}
 .more{width:100%;margin:14px 0 4px;padding:13px;border-radius:14px;border:1px dashed var(--line);background:var(--panel);color:var(--text);font:inherit;font-size:13.5px}
 .more:disabled{opacity:.55}
-.sk{box-shadow:none}
 .sk .ficon,.sk i{background:linear-gradient(90deg,var(--panel2) 25%,rgba(140,160,190,.18) 37%,var(--panel2) 63%);background-size:400% 100%;animation:sh 1.3s ease-in-out infinite}
+.sk{box-shadow:none}
 .sk i{display:block;height:11px;border-radius:6px;margin:6px 0}
 .sk i.w75{width:75%}.sk i.w40{width:40%}
 .skcat{border-radius:16px;height:118px;border:1px solid var(--line);background:linear-gradient(90deg,var(--panel2) 25%,rgba(140,160,190,.18) 37%,var(--panel2) 63%);background-size:400% 100%;animation:sh 1.3s ease-in-out infinite}
@@ -181,7 +184,24 @@ main{padding:14px 16px calc(96px + env(safe-area-inset-bottom,0px))}
 .empty b{display:block;color:var(--text);font-size:15px;margin-bottom:4px}
 .deny{padding:26px 18px;border-radius:16px;border:1px solid #F3C6C6;background:#FFF2F2;color:#A32B2B;text-align:center;line-height:1.8;font-size:13px}
 .deny b{display:block;font-size:15px;margin-bottom:6px}
-#totop{position:fixed;right:16px;bottom:calc(20px + env(safe-area-inset-bottom,0px));width:46px;height:46px;border-radius:50%;border:0;background:linear-gradient(140deg,#6E9BFF,#3B6FE0);color:#fff;font-size:18px;box-shadow:0 10px 22px -10px rgba(59,111,224,.95);opacity:0;pointer-events:none;transform:translateY(10px);transition:opacity .2s,transform .2s}
+.profile{display:flex;align-items:center;gap:14px;padding:16px;border-radius:18px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}
+.avatar{flex:0 0 56px;width:56px;height:56px;border-radius:18px;display:grid;place-items:center;background:linear-gradient(140deg,#6E9BFF,#3B6FE0);color:#fff;font-size:22px;font-weight:800}
+.pname{font-size:16px;font-weight:700}
+.ptier{margin-top:4px;font-size:12px;color:var(--accent);font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:14px 0}
+.stat{padding:14px;border-radius:16px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}
+.stat b{display:block;font-size:20px;font-weight:750;letter-spacing:.3px}
+.stat span{display:block;margin-top:3px;font-size:11.5px;color:var(--muted)}
+.rows{margin-top:14px;border-radius:16px;background:var(--panel);border:1px solid var(--line);overflow:hidden;box-shadow:var(--shadow)}
+.row{display:flex;align-items:center;justify-content:space-between;width:100%;gap:10px;padding:15px 16px;border:0;border-bottom:1px solid var(--line);background:transparent;color:inherit;font:inherit;font-size:14px;text-align:left}
+.row:last-child{border-bottom:0}
+.row .rt{color:var(--muted);font-size:12.5px}
+.row .go2{color:var(--muted);font-size:14px}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;justify-content:space-around;padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px));background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -6px 20px -16px rgba(16,24,40,.5)}
+nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:5px 0 3px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:10.5px}
+nav button svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+nav button.on{color:var(--accent);font-weight:600}
+#totop{position:fixed;right:16px;bottom:calc(var(--navh) + 16px + env(safe-area-inset-bottom,0px));width:44px;height:44px;border-radius:50%;border:0;background:linear-gradient(140deg,#6E9BFF,#3B6FE0);color:#fff;font-size:17px;box-shadow:0 10px 22px -10px rgba(59,111,224,.95);opacity:0;pointer-events:none;transform:translateY(10px);transition:opacity .2s,transform .2s}
 #totop.show{opacity:1;pointer-events:auto;transform:none}
 footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
 </style>
@@ -209,26 +229,60 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
 <main>
   <div id="filterbar"></div>
 
-  <section id="catsec">
-    <div class="sechead"><h2>目录</h2><span class="link" id="catcount"></span></div>
-    <div class="grid" id="grid"></div>
+  <section class="view on" id="view-home">
+    <div class="sechead"><h2>目录</h2><button class="link" id="toAllDirs">全部 <span id="catcount"></span></button></div>
+    <div class="grid" id="gridHome"></div>
+    <button class="expand" id="expandBtn">查看全部目录</button>
+    <div class="sechead"><h2 id="sectitle">最新入库</h2><span class="link" id="pagemeta"></span></div>
+    <div id="listMain"></div>
+    <footer>资源存放于 Telegram 私有频道</footer>
   </section>
 
-  <section>
-    <div class="sechead">
-      <h2 id="sectitle">最新入库</h2>
-      <span class="link" id="pagemeta"></span>
-    </div>
+  <section class="view" id="view-dirs">
+    <div class="sechead"><h2>全部目录</h2><span class="link" id="dircount"></span></div>
+    <div class="grid" id="gridAll"></div>
+  </section>
+
+  <section class="view" id="view-search">
+    <div class="sechead"><h2 id="searchtitle">搜索结果</h2><span class="link" id="searchmeta"></span></div>
     <div id="list"></div>
   </section>
-  <footer>资源存放于 Telegram 私有频道</footer>
+
+  <section class="view" id="view-mine">
+    <div class="profile">
+      <div class="avatar" id="av">会</div>
+      <div>
+        <div class="pname" id="myname">会员</div>
+        <div class="ptier" id="mytier">正在验证身份…</div>
+      </div>
+    </div>
+    <div class="cards">
+      <div class="stat"><b id="stcat">—</b><span>目录数量</span></div>
+      <div class="stat"><b id="stfile">—</b><span>资源总数</span></div>
+    </div>
+    <div class="rows">
+      <button class="row" id="rowBot"><span>在机器人里领取资源</span><span class="go2">›</span></button>
+      <button class="row" id="rowRefresh"><span>刷新数据</span><span class="rt">↻</span></button>
+      <button class="row" id="rowHelp"><span>使用说明</span><span class="rt">查看</span></button>
+    </div>
+    <footer>资源存放于 Telegram 私有频道</footer>
+  </section>
 </main>
 </div>
+
+<nav>
+  <button data-tab="home" class="on"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>首页</button>
+  <button data-tab="dirs"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.6"/><rect x="14" y="4" width="7" height="7" rx="1.6"/><rect x="3" y="13" width="7" height="7" rx="1.6"/><rect x="14" y="13" width="7" height="7" rx="1.6"/></svg>目录</button>
+  <button data-tab="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>搜索</button>
+  <button data-tab="mine"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.4-3.7 4.2-5.5 7.5-5.5s6.1 1.8 7.5 5.5"/></svg>我的</button>
+</nav>
 <button id="totop" aria-label="回到顶部">↑</button>
+
 <script>
 var tg = window.Telegram && window.Telegram.WebApp;
 var initData = tg ? tg.initData : "";
-var state = {q:"", cat:"", page:1, pages:1, loading:false, total:0, cats:[], loaded:false};
+var HOME_CATS = 6;
+var state = {q:"", cat:"", page:1, pages:1, loading:false, total:0, cats:[], files:[], tab:"home", loaded:false, bot:""};
 var GRADIENTS = [
   "linear-gradient(135deg,#6E9BFF,#3B6FE0)",
   "linear-gradient(135deg,#3ED7B0,#12A594)",
@@ -252,7 +306,7 @@ function applyTheme(){
   var bg = (p && p.bg_color) || "#F5F7FA";
   var light = isLight(bg);
   root.setProperty("--bg", bg);
-  root.setProperty("--panel", (p && p.bg_color) ? bg : "#FFFFFF");
+  root.setProperty("--panel", light ? "#FFFFFF" : bg);
   root.setProperty("--panel2", (p && p.secondary_bg_color) || (light ? "#EEF1F6" : "#212934"));
   root.setProperty("--text", (p && p.text_color) || (light ? "#141A22" : "#EDF3FA"));
   root.setProperty("--muted", (p && (p.subtitle_text_color || p.hint_color)) || (light ? "#6B7785" : "#93A3B6"));
@@ -260,7 +314,6 @@ function applyTheme(){
   root.setProperty("--accent", (p && p.link_color) || "#3B6FE0");
   root.setProperty("--soft", light ? "rgba(59,111,224,.10)" : "rgba(120,170,255,.15)");
   root.setProperty("--shadow", light ? "0 6px 18px rgba(16,24,40,.07)" : "0 6px 18px rgba(0,0,0,.28)");
-  if(document.body) document.body.style.background = bg;
   try{
     var cs = getComputedStyle(document.body).backgroundColor;
     if(tg && tg.setHeaderColor) tg.setHeaderColor(cs);
@@ -276,95 +329,84 @@ applyTheme();
 function haptic(){
   try{ if(tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred("light"); }catch(e){}
 }
-function skeleton(){
-  var g = "";
-  for(var i=0;i<4;i++) g += '<div class="skcat"></div>';
-  $("grid").innerHTML = g;
-  var l = "";
-  for(var j=0;j<4;j++){
-    l += '<div class="file sk"><div class="ficon"></div><div class="fbody"><i class="w75"></i><i class="w40"></i></div></div>';
-  }
-  $("list").innerHTML = l;
-}
-function showDeny(title, text){
-  $("tier").textContent = "未验证";
-  $("tier").className = "pill";
-  $("catsec").style.display = "none";
-  $("sectitle").textContent = "需要授权";
-  $("list").innerHTML = '<div class="deny"><b>'+esc(title)+'</b>'+esc(text)+'</div>';
-}
-function renderFilters(){
-  var bar = $("filterbar");
-  var parts = [];
-  if(state.cat){
-    parts.push('<div class="filterbar"><span>目录：'+esc(state.cat)+'</span><button data-clr="cat" aria-label="取消">✕</button></div>');
-  }
-  if(state.q){
-    parts.push('<div class="filterbar"><span>搜索：'+esc(state.q)+'</span><button data-clr="q" aria-label="取消">✕</button></div>');
-  }
-  bar.innerHTML = parts.join("");
-  bar.querySelectorAll("[data-clr]").forEach(function(btn){
-    btn.addEventListener("click", function(){
-      if(btn.dataset.clr === "cat"){ state.cat = ""; }
-      else { state.q = ""; $("q").value = ""; $("clr").classList.remove("show"); }
-      state.page = 1; load(true);
-    });
+function setTab(tab){
+  state.tab = tab;
+  var views = {home:"view-home", dirs:"view-dirs", search:"view-search", mine:"view-mine"};
+  for(var k in views){ $(views[k]).classList.toggle("on", k === tab); }
+  document.querySelectorAll("nav button").forEach(function(b){
+    b.classList.toggle("on", b.dataset.tab === tab);
   });
-}
-function renderCats(cats){
-  state.cats = cats || [];
-  $("catcount").textContent = state.cats.length ? (state.cats.length + " 个目录") : "";
-  var html = "";
-  for(var i=0;i<state.cats.length;i++){
-    var c = state.cats[i];
-    var g = GRADIENTS[i % GRADIENTS.length];
-    var sel = state.cat === c.name ? " sel" : "";
-    var glyph = String(c.name || "?").trim().slice(0,1);
-    html += '<button class="cat'+sel+'" data-cat="'+esc(c.name)+'">'
-      + '<div class="cover" style="background:'+g+'">'
-      + '<span class="badge">'+esc(c.count||0)+'</span>'
-      + '<span class="glyph">'+esc(glyph)+'</span></div>'
-      + '<div class="body"><div class="nm">'+esc(c.name)+'</div>'
-      + '<div class="ds">'+esc(c.description||"暂无简介")+'</div></div></button>';
+  window.scrollTo({top:0});
+  if(tab === "search"){
+    setTimeout(function(){ $("q").focus(); }, 120);
   }
-  $("grid").innerHTML = html || '<div class="empty" style="grid-column:1/-1">还没有目录，先在机器人里创建</div>';
-  $("grid").querySelectorAll(".cat").forEach(function(el){
-    el.addEventListener("click", function(){
+  if(tab === "dirs" && !state.loaded) load(true);
+}
+function catCard(c, i, selected){
+  var g = GRADIENTS[i % GRADIENTS.length];
+  var sel = selected === c.name ? " sel" : "";
+  var glyph = String(c.name || "?").trim().slice(0,1);
+  return '<button class="cat'+sel+'" data-cat="'+esc(c.name)+'">'
+    + '<div class="cover" style="background:'+g+'">'
+    + '<span class="badge">'+esc(c.count||0)+'</span>'
+    + '<span class="glyph">'+esc(glyph)+'</span></div>'
+    + '<div class="body"><div class="nm">'+esc(c.name)+'</div>'
+    + '<div class="ds">'+esc(c.description||"暂无简介")+'</div></div></button>';
+}
+function bindCats(el){
+  el.querySelectorAll(".cat").forEach(function(node){
+    node.addEventListener("click", function(){
       haptic();
-      var name = el.dataset.cat || "";
+      var name = node.dataset.cat || "";
       state.cat = (state.cat === name) ? "" : name;
       state.page = 1;
+      setTab("home");
       load(true);
-      window.scrollTo({top:0, behavior:"smooth"});
     });
   });
 }
-function renderFiles(files, append){
-  var list = $("list");
+function renderCats(){
+  var cats = state.cats || [];
+  $("catcount").textContent = cats.length ? "(" + cats.length + ")" : "";
+  $("dircount").textContent = cats.length ? (cats.length + " 个") : "";
+  var homeHtml = "";
+  var limit = Math.min(HOME_CATS, cats.length);
+  for(var i=0;i<limit;i++) homeHtml += catCard(cats[i], i, state.cat);
+  $("gridHome").innerHTML = homeHtml || '<div class="empty" style="grid-column:1/-1"><b>还没有目录</b>先在机器人里创建文件夹</div>';
+  bindCats($("gridHome"));
+  $("expandBtn").style.display = cats.length > HOME_CATS ? "block" : "none";
+  $("expandBtn").textContent = "查看全部 " + cats.length + " 个目录";
+  var allHtml = "";
+  for(var j=0;j<cats.length;j++) allHtml += catCard(cats[j], j, state.cat);
+  $("gridAll").innerHTML = allHtml || '<div class="empty">还没有目录</div>';
+  bindCats($("gridAll"));
+}
+function fileCard(f){
+  var icon = ICONS[String(f.media_type||"").toLowerCase()] || "📦";
+  var tags = '<span class="tag hl">'+esc(f.category||"未分类")+'</span>';
+  if(f.album_size > 1) tags += '<span class="tag">相册 '+f.album_size+' 项</span>';
+  if(f.date) tags += '<span class="tag">'+esc(f.date)+'</span>';
+  var thumb = f.thumb ? '<img class="thumb" loading="lazy" decoding="async" src="'+esc(f.thumb)+'" alt="" onerror="this.remove()">' : "";
+  return '<button class="file" data-link="'+esc(f.link)+'">'
+    + '<div class="ficon"><span class="emoji">'+icon+'</span>'+thumb+'</div>'
+    + '<div class="fbody"><div class="fname">'+esc(f.name)+'</div><div class="fmeta">'+tags+'</div></div>'
+    + '<div class="go">›</div></button>';
+}
+function renderFiles(target, files, append){
   if(!files.length){
     if(append) return;
-    list.innerHTML = '<div class="empty"><b>没有找到资源</b>换个关键词或目录试试</div>';
+    target.innerHTML = '<div class="empty"><b>没有找到资源</b>换个关键词或目录试试</div>';
     return;
   }
-  var html = files.map(function(f){
-    var icon = ICONS[String(f.media_type||"").toLowerCase()] || "📦";
-    var tags = '<span class="tag hl">'+esc(f.category||"未分类")+'</span>';
-    if(f.album_size > 1) tags += '<span class="tag">相册 '+f.album_size+' 项</span>';
-    if(f.date) tags += '<span class="tag">'+esc(f.date)+'</span>';
-    var thumb = f.thumb ? '<img class="thumb" loading="lazy" decoding="async" src="'+esc(f.thumb)+'" alt="" onerror="this.remove()">' : "";
-    return '<button class="file" data-link="'+esc(f.link)+'">'
-      + '<div class="ficon"><span class="emoji">'+icon+'</span>'+thumb+'</div>'
-      + '<div class="fbody"><div class="fname">'+esc(f.name)+'</div><div class="fmeta">'+tags+'</div></div>'
-      + '<div class="go">›</div></button>';
-  }).join("");
+  var html = files.map(fileCard).join("");
   if(append){
-    var old = list.querySelector(".more");
+    var old = target.querySelector(".more");
     if(old) old.remove();
-    list.insertAdjacentHTML("beforeend", html);
+    target.insertAdjacentHTML("beforeend", html);
   } else {
-    list.innerHTML = html;
+    target.innerHTML = html;
   }
-  list.querySelectorAll(".file").forEach(function(el){
+  target.querySelectorAll(".file").forEach(function(el){
     el.addEventListener("click", function(){
       haptic();
       var link = el.dataset.link;
@@ -372,11 +414,55 @@ function renderFiles(files, append){
     });
   });
 }
+function appendMore(target, data){
+  if(data.page < data.pages){
+    var more = document.createElement("button");
+    more.className = "more";
+    var rest = data.total - data.page * 30;
+    more.textContent = rest > 0 ? ("加载更多（还有 " + rest.toLocaleString() + " 项）") : "加载更多";
+    more.addEventListener("click", function(){ haptic(); state.page += 1; load(false); });
+    target.appendChild(more);
+  } else if(data.page > 1){
+    var done = document.createElement("button");
+    done.className = "more"; done.disabled = true; done.textContent = "已经到底了";
+    target.appendChild(done);
+  }
+}
+function skeleton(){
+  var g = "";
+  for(var i=0;i<4;i++) g += '<div class="skcat"></div>';
+  $("gridHome").innerHTML = g;
+  var l = "";
+  for(var j=0;j<4;j++) l += '<div class="file sk"><div class="ficon"></div><div class="fbody"><i class="w75"></i><i class="w40"></i></div></div>';
+  $("listMain").innerHTML = l;
+}
+function renderFilters(){
+  var parts = [];
+  if(state.cat) parts.push('<div class="filterbar"><span>目录：'+esc(state.cat)+'</span><button data-clr="cat">✕</button></div>');
+  if(state.q) parts.push('<div class="filterbar"><span>搜索：'+esc(state.q)+'</span><button data-clr="q">✕</button></div>');
+  $("filterbar").innerHTML = parts.join("");
+  $("filterbar").querySelectorAll("[data-clr]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      if(btn.dataset.clr === "cat"){ state.cat = ""; }
+      else { state.q = ""; $("q").value = ""; $("clr").classList.remove("show"); }
+      state.page = 1; load(true);
+    });
+  });
+}
+function fillProfile(data){
+  var name = (data.user && (data.user.name || data.user.username)) || "会员";
+  $("myname").textContent = name;
+  $("av").textContent = name.slice(0,1);
+  $("mytier").textContent = data.member ? (data.tier || "会员") : "未开通会员";
+  $("stcat").textContent = (data.categories || []).length;
+  $("stfile").textContent = (data.total || 0).toLocaleString();
+  state.bot = data.bot || "";
+}
 function api(params){
   var url = "/app/api/catalog?" + new URLSearchParams(params).toString();
   return fetch(url, {headers:{"X-Telegram-Init-Data": initData}}).then(function(r){
     return r.json().catch(function(){return {ok:false,error:"bad-json"};}).then(function(data){
-      if(!r.ok || !data.ok) throw new Error(data.error || ("http-"+r.status));
+      if(!r.ok || !data.ok) throw new Error(data.error || ("http-" + r.status));
       return data;
     });
   });
@@ -384,45 +470,40 @@ function api(params){
 function load(reset){
   if(state.loading) return;
   state.loading = true;
-  if(reset && !state.loaded){ skeleton(); }
-  var btn = document.querySelector(".more");
-  if(btn){ btn.disabled = true; btn.textContent = "加载中…"; }
-  if(reset && state.loaded){ $("list").style.opacity = ".45"; }
+  if(reset && !state.loaded) skeleton();
+  if(reset){ state.page = 1; }
   api({q:state.q, category:state.cat, page:state.page}).then(function(data){
     state.loaded = true;
-    state.total = data.total;
-    state.pages = data.pages;
-    state.page = data.page;
+    state.cats = data.categories || [];
+    state.total = data.total || 0;
+    state.pages = data.pages || 1;
+    state.page = data.page || 1;
     var name = (data.user && (data.user.name || data.user.username)) || "会员";
     var tier = $("tier");
-    tier.textContent = data.tier ? data.tier : "未开通";
+    tier.textContent = data.member ? (data.tier || "会员") : "未开通";
     tier.className = "pill" + (data.member ? " on" : "");
-    $("sub").textContent = name + " · " + (data.total||0).toLocaleString() + " 个文件";
-    $("sectitle").textContent = state.q ? ("搜索结果") : (state.cat ? state.cat : "最新入库");
-    $("pagemeta").textContent = data.total ? (data.page + " / " + data.pages + " 页") : "";
+    $("sub").textContent = name + " · " + state.total.toLocaleString() + " 个文件";
+    $("sectitle").textContent = state.q ? "搜索结果" : (state.cat ? state.cat : "最新入库");
+    $("pagemeta").textContent = state.total ? (state.page + " / " + state.pages + " 页") : "";
+    $("searchtitle").textContent = state.q ? ("“" + state.q + "” 的结果") : "全部资源";
+    $("searchmeta").textContent = state.total ? (state.total.toLocaleString() + " 项") : "";
     renderFilters();
-    renderCats(data.categories || []);
-    $("list").style.opacity = "1";
-    renderFiles(data.files || [], data.page > 1);
-    if(data.page < data.pages){
-      var more = document.createElement("button");
-      more.className = "more";
-      var rest = data.total - data.page * 30;
-      more.textContent = rest > 0 ? ("加载更多（还有 " + rest.toLocaleString() + " 项）") : "加载更多";
-      more.addEventListener("click", function(){ haptic(); state.page += 1; load(false); });
-      $("list").appendChild(more);
-    } else if(data.page > 1){
-      var done = document.createElement("button");
-      done.className = "more"; done.disabled = true; done.textContent = "已经到底了";
-      $("list").appendChild(done);
-    }
+    renderCats();
+    fillProfile(data);
+    var append = state.page > 1;
+    renderFiles($("listMain"), data.files || [], append);
+    renderFiles($("list"), data.files || [], append);
+    appendMore($("listMain"), data);
+    appendMore($("list"), data);
   }).catch(function(err){
     var msg = String(err && err.message || err);
-    $("list").style.opacity = "1";
     if(msg.indexOf("401") >= 0){
-      showDeny("请在 Telegram 里打开", "这个页面需要 Telegram 的身份签名，直接访问网页无法验证。回到机器人，点输入框旁边的「资源库」按钮。");
+      $("tier").textContent = "未验证";
+      $("tier").className = "pill";
+      $("listMain").innerHTML = '<div class="deny"><b>请在 Telegram 里打开</b>这个页面需要 Telegram 的身份签名，直接访问网页无法验证。回到机器人，点输入框旁边的「资源库」按钮。</div>';
+      $("list").innerHTML = "";
     } else {
-      $("list").innerHTML = '<div class="empty"><b>加载失败</b>'+esc(msg)+'</div>';
+      $("listMain").innerHTML = '<div class="empty"><b>加载失败</b>' + esc(msg) + '</div>';
     }
   }).then(function(){ state.loading = false; });
 }
@@ -433,7 +514,10 @@ function onSearch(){
   clearTimeout(timer);
   timer = setTimeout(function(){
     if(v === state.q) return;
-    state.q = v; state.page = 1; load(true);
+    state.q = v;
+    state.page = 1;
+    if(v) setTab("search");
+    load(true);
   }, 420);
 }
 $("q").addEventListener("input", onSearch);
@@ -441,6 +525,21 @@ $("q").addEventListener("keydown", function(e){ if(e.key === "Enter"){ $("q").bl
 $("clr").addEventListener("click", function(){
   $("q").value = ""; $("clr").classList.remove("show");
   state.q = ""; state.page = 1; load(true);
+});
+$("expandBtn").addEventListener("click", function(){ haptic(); setTab("dirs"); });
+$("toAllDirs").addEventListener("click", function(){ haptic(); setTab("dirs"); });
+document.querySelectorAll("nav button").forEach(function(b){
+  b.addEventListener("click", function(){ haptic(); setTab(b.dataset.tab); });
+});
+$("rowBot").addEventListener("click", function(){
+  haptic();
+  if(tg && tg.openTelegramLink && state.bot) tg.openTelegramLink(state.bot);
+  else if(state.bot) location.href = state.bot;
+});
+$("rowRefresh").addEventListener("click", function(){ haptic(); load(true); });
+$("rowHelp").addEventListener("click", function(){
+  haptic();
+  if(tg && tg.showAlert) tg.showAlert("点开任意资源卡片，会在机器人聊天里直接发送文件。领取权限与会员群一致，非会员无法获取。");
 });
 window.addEventListener("scroll", function(){
   var y = window.scrollY;
@@ -450,7 +549,10 @@ window.addEventListener("scroll", function(){
 $("totop").addEventListener("click", function(){ window.scrollTo({top:0, behavior:"smooth"}); });
 
 if(!initData){
-  showDeny("请在 Telegram 里打开", "这个页面需要 Telegram 的身份签名。回到机器人，点输入框旁边的「资源库」按钮即可。");
+  $("tier").textContent = "未验证";
+  $("listMain").innerHTML = '<div class="deny"><b>请在 Telegram 里打开</b>这个页面需要 Telegram 的身份签名。回到机器人，点输入框旁边的「资源库」按钮即可。</div>';
+  $("gridHome").innerHTML = "";
+  $("expandBtn").style.display = "none";
 } else {
   load(true);
 }
@@ -583,6 +685,7 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 },
                 "tier": tier or "",
                 "member": bool(tier),
+                "bot": f"https://t.me/{username}",
                 "total": total,
                 "page": page,
                 "pages": pages,
