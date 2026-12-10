@@ -392,7 +392,10 @@ function openFolder(name){
   var meta = state.catMeta[name] || {};
   state.cat = name;
   state.page = 1;
-  state.folderLink = (state.bot && meta.key) ? (state.bot + "?start=folder_" + meta.key) : "";
+  var key = meta.share_key || "";
+  state.folderLink = state.bot
+    ? (key ? (state.bot + "?start=folder_" + key) : state.bot)
+    : "";
   $("fname").textContent = name;
   $("fdesc").textContent = meta.description || "这个目录还没有填写简介，可在机器人的目录详情里编辑。";
   $("fcount").textContent = (meta.count || 0).toLocaleString() + " 项资源";
