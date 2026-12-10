@@ -20,7 +20,12 @@ PAGE_SIZE = 30
 INIT_DATA_MAX_AGE = 86400
 RATE_LIMIT_WINDOW = 60
 RATE_LIMIT_MAX = 120
-RATE_LIMIT_BUCKETS_MAX = 2000
+# The Mini App reaches us through Funnel/Docker NAT, so request.remote is the
+# same gateway for everybody. A per-IP cap therefore throttles the whole user
+# base at once, hence the generous IP ceiling plus a per-user bucket below.
+RATE_LIMIT_IP_MAX = 600
+RATE_LIMIT_THUMB_MAX = 1200
+RATE_LIMIT_BUCKETS_MAX = 5000
 _rate_buckets = {}
 
 
@@ -95,7 +100,7 @@ def thumb_signature(file_key, bot_token):
     ).hexdigest()[:32]
 
 
-def _rate_limited(client_ip, now):
+def _rate_limited(client_ip, now, limit=RATE_LIMIT_MAX):
     bucket = _rate_buckets.get(client_ip)
     if not bucket or now - bucket[0] >= RATE_LIMIT_WINDOW:
         if len(_rate_buckets) >= RATE_LIMIT_BUCKETS_MAX:
@@ -104,7 +109,7 @@ def _rate_limited(client_ip, now):
                     _rate_buckets.pop(address, None)
         _rate_buckets[client_ip] = (now, 1)
         return None
-    if bucket[1] >= RATE_LIMIT_MAX:
+    if bucket[1] >= limit:
         return max(1, int(RATE_LIMIT_WINDOW - (now - bucket[0])))
     _rate_buckets[client_ip] = (bucket[0], bucket[1] + 1)
     return None
@@ -758,19 +763,18 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             return False
 
     async def admin_api(request):
-        retry_after = _rate_limited(request.remote or "unknown", time.monotonic())
+        retry_after = _rate_limited(request.remote or "unknown", time.monotonic(), RATE_LIMIT_IP_MAX)
         if retry_after:
-            return web.json_response(
-                {"ok": False, "error": "请求过于频繁，请稍后再试"},
-                status=429,
-                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
-            )
+            return _too_many(retry_after)
         verified = verify_init_data(
             request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data"),
             bot_token,
         )
         if verified is None:
             return web.json_response({"ok": False, "error": "请在 Telegram 内打开"}, status=401)
+        retry_after = _rate_limited("u:%s" % verified["user"].get("id"), time.monotonic())
+        if retry_after:
+            return _too_many(retry_after)
         if not await _is_admin(verified):
             return web.json_response({"ok": False, "error": "仅管理员可用"}, status=403)
 
@@ -827,15 +831,17 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             return web.json_response({"ok": False, "error": "目录不存在或已被删除"}, status=404)
         return web.json_response({"ok": True, "name": name, "description": description})
 
+    def _too_many(retry_after):
+        return web.json_response(
+            {"ok": False, "error": "请求过于频繁，请稍后再试"},
+            status=429,
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+
     async def catalog_api(request):
-        client = request.remote or "unknown"
-        retry_after = _rate_limited(client, time.monotonic())
+        retry_after = _rate_limited(request.remote or "unknown", time.monotonic(), RATE_LIMIT_IP_MAX)
         if retry_after:
-            return web.json_response(
-                {"ok": False, "error": "请求过于频繁，请稍后再试"},
-                status=429,
-                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
-            )
+            return _too_many(retry_after)
 
         verified = verify_init_data(
             request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data"),
@@ -847,6 +853,11 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 status=401,
                 headers={"Cache-Control": "no-store"},
             )
+        retry_after = _rate_limited(
+            "u:%s" % verified["user"].get("id"), time.monotonic()
+        )
+        if retry_after:
+            return _too_many(retry_after)
 
         query = (request.query.get("q") or "").strip()[:100]
         category = (request.query.get("category") or "").strip()[:40]
@@ -962,7 +973,9 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
         signature = request.query.get("s") or ""
         if not key or not hmac.compare_digest(signature, thumb_signature(key, bot_token)):
             raise web.HTTPForbidden()
-        retry_after = _rate_limited(request.remote or "unknown", time.monotonic())
+        retry_after = _rate_limited(
+            request.remote or "unknown", time.monotonic(), RATE_LIMIT_THUMB_MAX
+        )
         if retry_after:
             raise web.HTTPTooManyRequests(headers={"Retry-After": str(retry_after)})
         result = thumb_provider(key)

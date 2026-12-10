@@ -100,3 +100,28 @@ class AdminRoutesTests(unittest.TestCase):
         routes = create_webapp_routes(object(), BOT_TOKEN, lambda: "demo_bot")
         self.assertEqual(len(routes), 5)
         self.assertIsNotNone(asyncio)
+
+
+class RateLimitTests(unittest.TestCase):
+    def setUp(self):
+        import webapp
+
+        webapp._rate_buckets.clear()
+        self.webapp = webapp
+
+    def tearDown(self):
+        self.webapp._rate_buckets.clear()
+
+    def test_bucket_is_keyed_separately_per_caller(self):
+        w = self.webapp
+        self.assertIsNone(w._rate_limited("u:1", 100.0, limit=2))
+        self.assertIsNone(w._rate_limited("u:1", 100.0, limit=2))
+        self.assertIsNotNone(w._rate_limited("u:1", 100.0, limit=2))
+        # another user inside the same window is unaffected
+        self.assertIsNone(w._rate_limited("u:2", 100.0, limit=2))
+
+    def test_window_boundary_resets_the_counter(self):
+        w = self.webapp
+        self.assertIsNone(w._rate_limited("u:3", 100.0, limit=1))
+        self.assertIsNotNone(w._rate_limited("u:3", 130.0, limit=1))
+        self.assertIsNone(w._rate_limited("u:3", 161.0, limit=1))
