@@ -6,6 +6,7 @@ so a single Cloudflare Tunnel / reverse proxy exposes both. Telegram signs
 from an anonymous web visitor without any extra login.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -30,6 +31,7 @@ RATE_LIMIT_IP_MAX = 600
 RATE_LIMIT_THUMB_MAX = 1200
 RATE_LIMIT_BUCKETS_MAX = 5000
 SLOW_REQUEST_SECONDS = 1.0
+MEMBERSHIP_TIMEOUT = 4.0
 _rate_buckets = {}
 
 
@@ -684,7 +686,12 @@ function fillProfile(data){
 }
 function api(params){
   var url = "/app/api/catalog?" + new URLSearchParams(params).toString();
-  return fetch(url, {headers:{"X-Telegram-Init-Data": initData}}).then(function(r){
+  var controller = new AbortController();
+  var timer = setTimeout(function(){ controller.abort(); }, 12000);
+  return fetch(url, {headers:{"X-Telegram-Init-Data": initData}, signal: controller.signal})
+    .then(function(r){ clearTimeout(timer); return r; })
+    .catch(function(err){ clearTimeout(timer); throw err; })
+    .then(function(r){
     return r.json().catch(function(){return {ok:false,error:"bad-json"};}).then(function(data){
       if(!r.ok || !data.ok) throw new Error(data.error || ("http-" + r.status));
       return data;
@@ -734,7 +741,11 @@ function load(reset){
     }
   }).catch(function(err){
     var msg = String(err && err.message || err);
-    if(msg.indexOf("401") >= 0){
+    if(msg.indexOf("AbortError") >= 0 || msg.indexOf("aborted") >= 0){
+      msg = "请求超时，服务器没有响应";
+    }
+    $("sub").textContent = "加载失败 · " + msg;
+    if(msg.indexOf("401") >= 0 || msg.indexOf("请在 Telegram") >= 0){
       $("tier").textContent = "未验证";
       $("tier").className = "pill";
       $("listMain").innerHTML = '<div class="deny"><b>请在 Telegram 里打开</b>这个页面需要 Telegram 的身份签名，直接访问网页无法验证。回到机器人，点输入框旁边的「资源库」按钮。</div>';
@@ -1083,10 +1094,18 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
         if not username:
             return web.json_response({"ok": False, "error": "机器人尚未完成启动"}, status=503)
 
-        rows, categories, total = await database.public_catalog(
-            query=query, category=category,
-            limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE,
-        )
+        try:
+            rows, categories, total = await database.public_catalog(
+                query=query, category=category,
+                limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE,
+            )
+        except Exception as exc:
+            _log.exception("Catalog query failed: q=%r category=%r", query, category)
+            return web.json_response(
+                {"ok": False, "error": "读取资源库失败（%s）" % type(exc).__name__},
+                status=500,
+                headers={"Cache-Control": "no-store"},
+            )
         pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
         if page > pages:
             page = pages
@@ -1115,7 +1134,13 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             try:
                 tier = membership_provider(int(user.get("id") or 0))
                 if hasattr(tier, "__await__"):
-                    tier = await tier
+                    # A Telegram round trip must never hold the whole page
+                    # hostage: if it stalls, render the catalog unverified and
+                    # let the per-file claim route do the authoritative check.
+                    tier = await asyncio.wait_for(tier, timeout=MEMBERSHIP_TIMEOUT)
+            except asyncio.TimeoutError:
+                _log.warning("Membership lookup timed out; rendering unverified catalog")
+                tier = None
             except Exception:
                 tier = None
 
