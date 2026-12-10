@@ -184,6 +184,14 @@ main{padding:14px 16px calc(var(--navh) + 26px + env(safe-area-inset-bottom,0px)
 .empty b{display:block;color:var(--text);font-size:15px;margin-bottom:4px}
 .deny{padding:26px 18px;border-radius:16px;border:1px solid #F3C6C6;background:#FFF2F2;color:#A32B2B;text-align:center;line-height:1.8;font-size:13px}
 .deny b{display:block;font-size:15px;margin-bottom:6px}
+.fhead{padding:18px;border-radius:20px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}
+.fback{display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;padding:0;margin-bottom:12px}
+.fname{margin:0;font-size:20px;font-weight:750;letter-spacing:.2px;line-height:1.35;overflow-wrap:anywhere}
+.fcount{margin-top:6px;color:var(--accent);font-size:12.5px;font-weight:650}
+.fdesc{margin-top:10px;color:var(--muted);font-size:13px;line-height:1.7;white-space:pre-wrap}
+.fget{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:16px;padding:14px;border:0;border-radius:14px;background:linear-gradient(135deg,#6E9BFF,#3B6FE0);color:#fff;font:inherit;font-size:15px;font-weight:700;box-shadow:0 12px 24px -14px rgba(59,111,224,.95)}
+.fget:disabled{opacity:.55;box-shadow:none}
+.fnote{margin-top:9px;text-align:center;color:var(--muted);font-size:11.5px;line-height:1.6}
 .profile{display:flex;align-items:center;gap:14px;padding:16px;border-radius:18px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}
 .avatar{flex:0 0 56px;width:56px;height:56px;border-radius:18px;display:grid;place-items:center;background:linear-gradient(140deg,#6E9BFF,#3B6FE0);color:#fff;font-size:22px;font-weight:800}
 .pname{font-size:16px;font-weight:700}
@@ -246,6 +254,19 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:22px 0 6px}
   <section class="view" id="view-search">
     <div class="sechead"><h2 id="searchtitle">搜索结果</h2><span class="link" id="searchmeta"></span></div>
     <div id="list"></div>
+  </section>
+
+  <section class="view" id="view-folder">
+    <div class="fhead">
+      <button class="fback" id="fback">‹ 返回目录</button>
+      <h2 class="fname" id="fname">目录</h2>
+      <div class="fcount" id="fcount"></div>
+      <div class="fdesc" id="fdesc"></div>
+      <button class="fget" id="fget">📥 获取资源</button>
+      <div class="fnote">点击后回到机器人聊天，由机器人分批发送，每次 20 个</div>
+    </div>
+    <div class="sechead" style="margin-top:18px"><h2>目录内资源</h2><span class="link" id="foldermeta"></span></div>
+    <div id="listFolder"></div>
   </section>
 
   <section class="view" id="view-mine">
@@ -331,12 +352,17 @@ function haptic(){
 }
 function setTab(tab){
   state.tab = tab;
-  var views = {home:"view-home", dirs:"view-dirs", search:"view-search", mine:"view-mine"};
+  var views = {home:"view-home", dirs:"view-dirs", search:"view-search", mine:"view-mine", folder:"view-folder"};
   for(var k in views){ $(views[k]).classList.toggle("on", k === tab); }
   document.querySelectorAll("nav button").forEach(function(b){
     b.classList.toggle("on", b.dataset.tab === tab);
   });
   window.scrollTo({top:0});
+  if(tab === "home" && state.cat){
+    state.cat = "";
+    state.page = 1;
+    load(true);
+  }
   if(tab === "search"){
     setTimeout(function(){ $("q").focus(); }, 120);
   }
@@ -357,16 +383,27 @@ function bindCats(el){
   el.querySelectorAll(".cat").forEach(function(node){
     node.addEventListener("click", function(){
       haptic();
-      var name = node.dataset.cat || "";
-      state.cat = (state.cat === name) ? "" : name;
-      state.page = 1;
-      setTab("home");
-      load(true);
+      openFolder(node.dataset.cat || "");
     });
   });
 }
+function openFolder(name){
+  if(!name) return;
+  var meta = state.catMeta[name] || {};
+  state.cat = name;
+  state.page = 1;
+  state.folderLink = (state.bot && meta.key) ? (state.bot + "?start=folder_" + meta.key) : "";
+  $("fname").textContent = name;
+  $("fdesc").textContent = meta.description || "这个目录还没有填写简介，可在机器人的目录详情里编辑。";
+  $("fcount").textContent = (meta.count || 0).toLocaleString() + " 项资源";
+  $("fget").disabled = !state.folderLink;
+  setTab("folder");
+  load(true);
+}
 function renderCats(){
   var cats = state.cats || [];
+  state.catMeta = {};
+  for(var m=0;m<cats.length;m++){ state.catMeta[cats[m].name] = cats[m]; }
   $("catcount").textContent = cats.length ? "(" + cats.length + ")" : "";
   $("dircount").textContent = cats.length ? (cats.length + " 个") : "";
   var homeHtml = "";
@@ -493,8 +530,17 @@ function load(reset){
     var append = state.page > 1;
     renderFiles($("listMain"), data.files || [], append);
     renderFiles($("list"), data.files || [], append);
+    renderFiles($("listFolder"), data.files || [], append);
     appendMore($("listMain"), data);
     appendMore($("list"), data);
+    appendMore($("listFolder"), data);
+    if(state.tab === "folder"){
+      $("foldermeta").textContent = data.total ? (data.total.toLocaleString() + " 项 · " + data.page + "/" + data.pages + " 页") : "";
+      var meta = state.catMeta[state.cat] || {};
+      if(meta.count) $("fcount").textContent = meta.count.toLocaleString() + " 项资源";
+      if(meta.description && meta.description !== $("fdesc").textContent){ $("fdesc").textContent = meta.description; }
+      if(state.folderLink){ $("fget").disabled = false; }
+    }
   }).catch(function(err){
     var msg = String(err && err.message || err);
     if(msg.indexOf("401") >= 0){
@@ -530,6 +576,18 @@ $("expandBtn").addEventListener("click", function(){ haptic(); setTab("dirs"); }
 $("toAllDirs").addEventListener("click", function(){ haptic(); setTab("dirs"); });
 document.querySelectorAll("nav button").forEach(function(b){
   b.addEventListener("click", function(){ haptic(); setTab(b.dataset.tab); });
+});
+$("fget").addEventListener("click", function(){
+  haptic();
+  if(!state.folderLink) return;
+  if(tg && tg.openTelegramLink){ tg.openTelegramLink(state.folderLink); }
+  else { location.href = state.folderLink; }
+});
+$("fback").addEventListener("click", function(){
+  haptic();
+  state.cat = "";
+  setTab("home");
+  load(true);
 });
 $("rowBot").addEventListener("click", function(){
   haptic();
@@ -617,13 +675,16 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
             )
 
         descriptions = {}
+        share_keys = {}
         try:
             summaries = await database.list_categories()
         except Exception:
             summaries = []
         for item in summaries or []:
             try:
-                descriptions[str(item["category"])] = str(item["description"] or "")
+                name = str(item["category"])
+                descriptions[name] = str(item["description"] or "")
+                share_keys[name] = str(item["share_key"] or "")
             except (KeyError, TypeError):
                 continue
 
@@ -673,6 +734,7 @@ def create_webapp_routes(database, bot_token, username_provider, membership_prov
                 "name": name,
                 "count": count,
                 "description": descriptions.get(str(name), ""),
+                "share_key": share_keys.get(str(name), ""),
             })
 
         return web.json_response(
