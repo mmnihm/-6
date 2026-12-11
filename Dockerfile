@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 EXPOSE 8080
 # Reported by /healthz so a running container can be traced to a commit.
-ARG APP_VERSION=dev
+# Left empty on purpose: build_info then reports the commit baked into .git.
+ARG APP_VERSION=""
 ENV APP_VERSION=${APP_VERSION}
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -17,7 +18,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY . .
-RUN mkdir -p /app/data \
+# The commit is written to VERSION and the repository history is dropped, so the
+# image stays small while /healthz can still name the build it came from.
+RUN python -c "import pathlib, build_info; pathlib.Path('/app/VERSION').write_text(build_info.version(), encoding='utf-8')" \
+    && rm -rf /app/.git \
+    && mkdir -p /app/data \
     && useradd --create-home --uid 10001 appuser \
     && chown -R appuser:appuser /app
 USER appuser

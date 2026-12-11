@@ -1,15 +1,16 @@
 services:
-  member-cloud-bot:
+  app:
     build:
       context: .
       args:
-        APP_VERSION: ${APP_VERSION:-dev}
-    container_name: member-cloud-bot
+        APP_VERSION: ${APP_VERSION:-}
+    container_name: member-cloud-6
     restart: unless-stopped
     env_file:
       - .env
     ports:
-      - "8080:8080"
+      # 8080 on the host belongs to an older container on this box.
+      - "${WEBAPP_PORT:-8081}:8080"
     environment:
       WEB_PORT: 8080
     volumes:

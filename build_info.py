@@ -17,9 +17,21 @@ def version() -> str:
         return _cached["value"]
     value = os.getenv("APP_VERSION", "").strip()
     if not value:
+        value = _version_from_file()
+    if not value:
         value = _version_from_checkout()
     _cached["value"] = value or "dev"
     return _cached["value"]
+
+
+def _version_from_file() -> str:
+    """The image bakes its commit into VERSION at build time."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION"), "r",
+                  encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
 
 
 def _version_from_checkout() -> str:

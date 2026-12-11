@@ -5,3 +5,5 @@ __pycache__/
 data/
 *.session
 *.session-journal
+# Baked into the image at build time
+VERSION
