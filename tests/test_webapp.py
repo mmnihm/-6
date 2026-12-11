@@ -98,7 +98,7 @@ class AdminRoutesTests(unittest.TestCase):
         from webapp import create_webapp_routes
 
         routes = create_webapp_routes(object(), BOT_TOKEN, lambda: "demo_bot")
-        self.assertEqual(len(routes), 8)
+        self.assertEqual(len(routes), 11)
         self.assertIsNotNone(asyncio)
 
 
@@ -162,6 +162,42 @@ class _StubDB:
 
     async def sample_files_for_probe(self, limit=8):
         return [{"key": "k1", "name": "样例", "message_id": 5}]
+
+    async def ping(self):
+        return True
+
+    async def public_catalog(self, query="", category="", limit=30, offset=0):
+        rows = [{
+            "file_key": "abc", "file_name": "测试.mp4", "media_type": "video",
+            "category": "电影", "created_at": "2026-12-01T00:00:00", "album_size": 1,
+        }]
+        return rows, ["电影"], 1
+
+    async def get_user_history_keys(self, user_id, keys):
+        return set()
+
+    async def get_user_favorite_keys(self, user_id, keys):
+        return {k for k in keys if k == "abc"}
+
+    async def count_user_history(self, user_id, category=""):
+        return 0
+
+    async def count_favorites(self, user_id):
+        return 1
+
+    async def get_file(self, key):
+        return {"file_key": key} if key == "abc" else None
+
+    async def toggle_favorite(self, user_id, key):
+        self.favorited = getattr(self, "favorited", False)
+        self.favorited = not self.favorited
+        return self.favorited
+
+    async def list_favorite_files(self, user_id, limit=60):
+        return [{
+            "file_key": "abc", "file_name": "测试.mp4", "media_type": "video",
+            "category": "电影", "created_at": "2026-12-01T00:00:00", "album_size": 1,
+        }]
 
 
 class AdminEndpointTests(unittest.TestCase):
@@ -251,8 +287,137 @@ class AdminEndpointTests(unittest.TestCase):
         asyncio.run(run())
 
 
+class FavoriteAndSelfCheckTests(unittest.TestCase):
+    """Saved-for-later and the self-check button both need a real route."""
+
+    def _client(self, is_admin_value=False):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        import webapp
+
+        db = _StubDB()
+        app = web.Application()
+        webapp.register_webapp(
+            app, db, BOT_TOKEN, lambda: "demo_bot",
+            admin_provider=lambda uid: is_admin_value,
+            backup_probe=lambda key: "ok",
+            thumb_provider=lambda key: b"\xff\xd8jpeg",
+        )
+        return TestClient(TestServer(app)), db
+
+    def _headers(self):
+        return {"X-Telegram-Init-Data": sign(base_fields())}
+
+    def test_page_is_served_from_the_template_file(self):
+        import asyncio
+
+        async def run():
+            client, _ = self._client()
+            await client.start_server()
+            try:
+                resp = await client.get("/app")
+                self.assertEqual(resp.status, 200)
+                body = await resp.text()
+                self.assertIn('id="listSaved"', body)
+                self.assertIn("/app/api/favorite", body)
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+    def test_favorite_toggle_requires_identity(self):
+        import asyncio
+
+        async def run():
+            client, _ = self._client()
+            await client.start_server()
+            try:
+                resp = await client.post("/app/api/favorite", json={"key": "abc"})
+                self.assertEqual(resp.status, 401)
+                resp = await client.post(
+                    "/app/api/favorite", json={"key": "abc"}, headers=self._headers()
+                )
+                self.assertEqual(resp.status, 200)
+                body = await resp.json()
+                self.assertTrue(body["ok"])
+                self.assertTrue(body["favorite"])
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+    def test_favorite_unknown_key_is_404(self):
+        import asyncio
+
+        async def run():
+            client, _ = self._client()
+            await client.start_server()
+            try:
+                resp = await client.post(
+                    "/app/api/favorite", json={"key": "nope"}, headers=self._headers()
+                )
+                self.assertEqual(resp.status, 404)
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+    def test_saved_list_returns_cards(self):
+        import asyncio
+
+        async def run():
+            client, _ = self._client()
+            await client.start_server()
+            try:
+                resp = await client.get("/app/api/favorites", headers=self._headers())
+                self.assertEqual(resp.status, 200)
+                body = await resp.json()
+                self.assertEqual(body["total"], 1)
+                card = body["files"][0]
+                self.assertEqual(card["key"], "abc")
+                self.assertTrue(card["fav"])
+                self.assertIn("start=file_abc", card["link"])
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+    def test_selfcheck_reports_each_probe(self):
+        import asyncio
+
+        async def run():
+            client, _ = self._client(is_admin_value=True)
+            await client.start_server()
+            try:
+                resp = await client.get("/app/api/admin/selfcheck", headers=self._headers())
+                self.assertEqual(resp.status, 200)
+                body = await resp.json()
+                names = [item["name"] for item in body["checks"]]
+                self.assertEqual(names, ["数据库", "资源列表", "缩略图", "备份频道", "版本"])
+                self.assertTrue(all(item["ok"] for item in body["checks"]))
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+    def test_selfcheck_is_admin_only(self):
+        import asyncio
+
+        async def run():
+            client, _ = self._client(is_admin_value=False)
+            await client.start_server()
+            try:
+                resp = await client.get("/app/api/admin/selfcheck", headers=self._headers())
+                self.assertEqual(resp.status, 403)
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+
+
 class MiniAppScriptTests(unittest.TestCase):
-    """A stray escape in APP_HTML silently kills the whole page at parse time."""
+    """A stray escape in the markup silently kills the whole page at parse time."""
 
     def _blocks(self):
         import re
@@ -261,10 +426,21 @@ class MiniAppScriptTests(unittest.TestCase):
 
         return re.findall(r"<script>(.*?)</script>", webapp.APP_HTML, re.S)
 
+    def test_markup_lives_in_a_template_file(self):
+        # Markup inside a Python string literal is where an escape can be
+        # silently rewritten into a real newline, which broke the whole page.
+        import pathlib
+
+        import webapp
+
+        template = pathlib.Path(webapp._template_path())
+        self.assertTrue(template.exists(), "webapp.html must ship with the app")
+        source = pathlib.Path(webapp.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("<script>", source)
+
     def test_script_blocks_have_balanced_quotes_per_line(self):
-        # Python turns "\n" inside the APP_HTML literal into a real newline,
-        # which splits a JS string literal and throws
-        # "Uncaught SyntaxError: Invalid or unexpected token" in the client.
+        # A split string literal makes the browser throw
+        # "Uncaught SyntaxError: Invalid or unexpected token" and skip the page.
         broken = []
         for index, block in enumerate(self._blocks()):
             for number, line in enumerate(block.splitlines(), 1):

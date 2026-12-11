@@ -5,6 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 EXPOSE 8080
+# Reported by /healthz so a running container can be traced to a commit.
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 # DejaVu keeps the CAPTCHA digits sharp; without it Pillow falls back to a

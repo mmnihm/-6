@@ -6,6 +6,8 @@ from urllib.parse import urlencode
 
 from aiohttp import web
 
+import build_info
+
 
 PAGE_SIZE = 30
 CN_TZ = timezone(timedelta(hours=8))
@@ -20,7 +22,7 @@ RATE_LIMIT_WINDOW = 60
 RATE_LIMIT_MAX = 120
 RATE_LIMIT_BUCKETS_MAX = 2000
 _rate_buckets = {}
-_health = {"checked_at": 0.0, "ok": True}
+_health = {"checked_at": 0.0, "ok": True, "users": 0, "files": 0, "version": ""}
 
 
 def format_catalog_date(value):
@@ -225,8 +227,23 @@ footer{{margin-top:25px;text-align:center;color:var(--muted);font-size:12px}}
         if now - _health["checked_at"] > 20:
             _health["ok"] = await database.ping()
             _health["checked_at"] = now
+            _health["version"] = build_info.version()
+            try:
+                counts = await database.stats()
+                _health["users"] = int(counts[0] or 0)
+                _health["files"] = int(counts[1] or 0)
+            except Exception:
+                _health["users"] = _health["files"] = 0
         return web.json_response(
-            {"ok": _health["ok"]},
+            {
+                "ok": _health["ok"],
+                # Which build answered: rebuilding a container is no longer a
+                # guessing game about whether the new code is live.
+                "version": _health["version"] or build_info.version(),
+                "uptime": build_info.uptime_seconds(),
+                "users": _health["users"],
+                "files": _health["files"],
+            },
             status=200 if _health["ok"] else 503,
             headers={"Cache-Control": "no-store"},
         )

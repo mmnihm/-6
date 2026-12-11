@@ -3007,6 +3007,38 @@ class Database:
             )).fetchall()
             return {str(row["file_key"]) for row in rows}
 
+    async def get_user_favorite_keys(self, user_id, file_keys):
+        keys = list(dict.fromkeys(str(key) for key in file_keys))
+        if not keys:
+            return set()
+        placeholders = ",".join("?" for _ in keys)
+        async with self.connect() as db:
+            rows = await (await db.execute(
+                f"SELECT file_key FROM favorites "
+                f"WHERE user_id=? AND file_key IN ({placeholders})",
+                [int(user_id), *keys],
+            )).fetchall()
+            return {str(row["file_key"]) for row in rows}
+
+    async def count_favorites(self, user_id) -> int:
+        async with self.connect() as db:
+            row = await (await db.execute(
+                "SELECT COUNT(*) AS n FROM favorites WHERE user_id=?",
+                (int(user_id),),
+            )).fetchone()
+            return int(row["n"] or 0)
+
+    async def list_favorite_files(self, user_id, limit=60):
+        """Favorited entries in the same shape the catalog page hands out."""
+        async with self.connect() as db:
+            return await (await db.execute(
+                "SELECT f.file_key, f.file_name, f.media_type, f.category, f.created_at, "
+                "f.album_group_id, f.album_position, 1 AS album_size "
+                "FROM favorites v JOIN files f ON f.file_key=v.file_key "
+                "WHERE v.user_id=? ORDER BY v.created_at DESC LIMIT ?",
+                (int(user_id), int(limit)),
+            )).fetchall()
+
     async def get_file_message_location(self, file_key):
         """Primary-channel message id for an entry, so its media can be previewed."""
         try:

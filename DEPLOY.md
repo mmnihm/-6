@@ -95,3 +95,15 @@ bash scripts/webapp_tunnel_url.sh
 隧道地址是随机的，**重启隧道后要重新执行 `bash scripts/webapp_tunnel_url.sh`** 并重进一次聊天，菜单按钮才会指向新地址。页面里的身份由 Telegram 的 `initData` 签名验证（HMAC + BOT_TOKEN），非 Telegram 内打开的浏览器访问会被拒绝（401）。
 
 `WEBAPP_URL` 留空时，菜单按钮不会设置，原有 `t.me` 领取流程完全不受影响。
+
+## 9. 排障：先看版本，再看自检
+
+页面样式或脚本改过之后，先确认线上跑的是不是新代码，不要靠猜：
+
+```bash
+curl -s http://127.0.0.1:8081/healthz
+```
+
+返回里的 `version` 是构建时打进镜像的提交号（没有设置 `APP_VERSION` 时会自动读镜像内的 `.git`），`uptime` 是进程已运行时长。重启容器后 `uptime` 会归零；如果 `version` 没变，说明构建没有带上新代码。
+
+页面本身用独立模板 `webapp.html` 提供，改版式只动这个文件，不再受 Python 字符串转义影响。管理员在小程序「管理」页点「运行自检」，会依次检查数据库、资源列表、缩略图、备份频道四项，并显示当前版本号。

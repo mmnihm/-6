@@ -1,6 +1,9 @@
 services:
   member-cloud-bot:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
     container_name: member-cloud-bot
     restart: unless-stopped
     env_file:
