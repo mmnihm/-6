@@ -2860,6 +2860,44 @@ def is_permanent_source_gone(exc):
 # member can still receive the rest of the folder.
 DELIVERY_MAX_ATTEMPTS = 3
 
+# Short in-process idempotency window for rapid double-taps and Telegram
+# callback retries. Keyed by (user_id, sorted file keys); a unit successfully
+# delivered within this window is skipped on a duplicate request.
+RECENT_DELIVERY_TTL = 30.0
+recent_delivered_units = {}
+
+
+def _recent_unit_key(user_id, file_keys):
+    return (int(user_id), tuple(sorted(str(k) for k in (file_keys or []) if k)))
+
+
+def _recent_unit_already_sent(user_id, file_keys, now=None):
+    if not file_keys:
+        return False
+    current = time.monotonic() if now is None else now
+    key = _recent_unit_key(user_id, file_keys)
+    timestamp = recent_delivered_units.get(key)
+    if timestamp is None:
+        return False
+    if current - timestamp > RECENT_DELIVERY_TTL:
+        recent_delivered_units.pop(key, None)
+        return False
+    return True
+
+
+def _mark_unit_sent(user_id, file_keys, now=None):
+    if not file_keys:
+        return
+    current = time.monotonic() if now is None else now
+    recent_delivered_units[_recent_unit_key(user_id, file_keys)] = current
+    if len(recent_delivered_units) > 500:
+        expired = [
+            key for key, timestamp in recent_delivered_units.items()
+            if current - timestamp > RECENT_DELIVERY_TTL
+        ]
+        for key in expired:
+            recent_delivered_units.pop(key, None)
+
 
 def _record_value(record, key, default=None):
     if record is None:
@@ -3176,8 +3214,8 @@ async def send_catalog_batch(
 
     for unit in units:
         is_album = bool(unit[0][1]["album_group_id"])
+        unit_keys = [entry[1]["file_key"] for entry in unit]
         if track_progress:
-            unit_keys = [entry[1]["file_key"] for entry in unit]
             # Albums are atomic: skip only when every member was previously
             # delivered successfully. Individual files can be safely skipped.
             if (is_album and all(key in delivered_keys for key in unit_keys)) or (
@@ -3187,6 +3225,17 @@ async def send_catalog_batch(
                 completed.update(entry[0] for entry in unit)
                 await advance_progress()
                 continue
+        # Rapid double-tap / Telegram callback retry: the same unit was just
+        # sent successfully, so do not deliver it a second time.
+        if _recent_unit_already_sent(user_id, unit_keys):
+            log.info(
+                "Skipping duplicate rapid delivery: user=%s keys=%s",
+                user_id, len(unit_keys),
+            )
+            already += len(unit)
+            completed.update(entry[0] for entry in unit)
+            await advance_progress()
+            continue
         audit_id = secrets.token_urlsafe(12)
         unit_watermark = make_watermark()
         audit_entries = []
@@ -3349,6 +3398,7 @@ async def send_catalog_batch(
             )
             success_keys.extend(keys)
             sent += len(unit)
+            _mark_unit_sent(user_id, unit_keys)
             completed.update(entry[0] for entry in unit)
             await advance_progress()
             continue
@@ -3427,6 +3477,7 @@ async def send_catalog_batch(
                     log.exception("Could not finalize successful file audit: user=%s", user_id)
                 sent += 1
                 last_sent_message_id = int(copied_message_id)
+                _mark_unit_sent(user_id, [item["file_key"]])
                 pending_delete_ids.append(int(copied_message_id))
                 history_keys.append(item["file_key"])
                 success_keys.append(item["file_key"])

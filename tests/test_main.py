@@ -348,3 +348,38 @@ class PermanentSourceGoneTests(unittest.TestCase):
             self.assertFalse(
                 main.is_permanent_source_gone(RuntimeError(message)), message
             )
+
+
+class RecentDeliveryDedupeTests(unittest.TestCase):
+    def setUp(self):
+        main.recent_delivered_units.clear()
+
+    def tearDown(self):
+        main.recent_delivered_units.clear()
+
+    def test_duplicate_unit_is_detected_within_ttl_regardless_of_order(self):
+        keys = ["b", "a"]
+        self.assertFalse(main._recent_unit_already_sent(1, keys, now=100.0))
+        main._mark_unit_sent(1, keys, now=100.0)
+        self.assertTrue(
+            main._recent_unit_already_sent(1, ["a", "b"], now=110.0)
+        )
+
+    def test_entry_expires_after_ttl(self):
+        main._mark_unit_sent(1, ["k"], now=100.0)
+        self.assertFalse(
+            main._recent_unit_already_sent(1, ["k"], now=131.0)
+        )
+
+    def test_different_user_or_keys_are_not_deduped(self):
+        main._mark_unit_sent(1, ["k"], now=100.0)
+        self.assertFalse(
+            main._recent_unit_already_sent(2, ["k"], now=105.0)
+        )
+        self.assertFalse(
+            main._recent_unit_already_sent(1, ["other"], now=105.0)
+        )
+
+    def test_empty_keys_are_ignored(self):
+        self.assertFalse(main._recent_unit_already_sent(1, [], now=1.0))
+        main._mark_unit_sent(1, [], now=1.0)
