@@ -3118,6 +3118,13 @@ async def try_send_catalog_album(client, user_id, group, settings=None, schedule
                 client, user_id, [item.get("message_id") for item in copied]
             )
         return copied
+    # Telegram may have created some messages even when the response is short
+    # or malformed. Log loudly so a fallback to another source is traceable.
+    log.warning(
+        "Album copy response incomplete: user=%s expected=%s got=%r",
+        user_id, len(group),
+        len(copied) if isinstance(copied, list) else type(copied).__name__,
+    )
     return False
 
 
@@ -3339,8 +3346,9 @@ async def send_catalog_batch(
                     )
                     if delivered:
                         log.info(
-                            "Delivered catalog album from %s storage: user=%s count=%s",
+                            "Delivered catalog album from %s storage: user=%s count=%s group=%s",
                             source_name, user_id, len(unit),
+                            unit[0][1].get("album_group_id") if unit else "",
                         )
                         break
                 except TelegramFloodWait as exc:
