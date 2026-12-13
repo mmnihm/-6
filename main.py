@@ -2838,6 +2838,24 @@ def humanize_delivery_error(exc):
     return "该资源暂时无法取回，已记录，请稍后重试。"
 
 
+# Phrases that unambiguously mean the *source* message itself is gone.
+# Network errors, rate limits and recipient-side blocks must NOT clear the
+# stored uploader pointer, because the original file is still usable.
+PERMANENT_SOURCE_GONE_MARKERS = (
+    "message not found",
+    "message_id_invalid",
+    "msg_id_invalid",
+    "message to forward not found",
+    "message was deleted",
+    "message deleted",
+)
+
+
+def is_permanent_source_gone(exc):
+    text = str(exc or "").lower()
+    return any(marker in text for marker in PERMANENT_SOURCE_GONE_MARKERS)
+
+
 # After this many failed attempts the unit is skipped (and reported), so the
 # member can still receive the rest of the folder.
 DELIVERY_MAX_ATTEMPTS = 3
@@ -2984,6 +3002,15 @@ async def send_catalog_file(client, user_id, file_key, return_message_id=False,
                 "Catalog source failed; trying next source: file=%s source=%s error=%s",
                 file_key, source_name, str(exc)[:220],
             )
+            # The uploader's original message is permanently gone: drop the
+            # pointer so later deliveries skip straight to the channels.
+            if source_name == "uploader" and is_permanent_source_gone(exc):
+                try:
+                    await db.clear_file_source_pointer(file_key)
+                except Exception:
+                    log.exception(
+                        "Could not clear stale uploader pointer: file=%s", file_key
+                    )
 
     if copied_message_id is None:
         # Keep Telegram's raw error in the log, not in the member-facing text.
@@ -3284,6 +3311,16 @@ async def send_catalog_batch(
                         "user=%s source=%s count=%s error=%s",
                         user_id, source_name, len(unit), str(exc)[:220],
                     )
+                    if source_name == "uploader" and is_permanent_source_gone(exc):
+                        try:
+                            await db.clear_file_source_pointers(
+                                [entry[1]["file_key"] for entry in unit]
+                            )
+                        except Exception:
+                            log.exception(
+                                "Could not clear stale uploader album pointers: user=%s",
+                                user_id,
+                            )
 
         if delivered:
             try:

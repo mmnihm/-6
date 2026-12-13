@@ -325,3 +325,26 @@ class DeliveryCandidateOrderTests(unittest.TestCase):
         self.assertEqual(
             main.build_file_delivery_candidates(record, None, None), []
         )
+
+
+class PermanentSourceGoneTests(unittest.TestCase):
+    def test_deleted_or_missing_source_is_permanent(self):
+        for message in (
+            "Telegram copyMessage failed (400): Bad Request: message to forward not found",
+            "400 MESSAGE_ID_INVALID",
+            "Bad Request: message was deleted",
+        ):
+            self.assertTrue(
+                main.is_permanent_source_gone(RuntimeError(message)), message
+            )
+
+    def test_transient_or_recipient_errors_are_not_permanent(self):
+        for message in (
+            "ClientConnectorError: Cannot connect to host api.telegram.org",
+            "Telegram copyMessage failed (429): Too Many Requests",
+            "Forbidden: bot was blocked by the user",
+            "Bad Request: chat not found",
+        ):
+            self.assertFalse(
+                main.is_permanent_source_gone(RuntimeError(message)), message
+            )

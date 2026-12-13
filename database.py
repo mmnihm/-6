@@ -1343,6 +1343,32 @@ class Database:
             return cur.rowcount == 1
 
 
+    async def clear_file_source_pointer(self, file_key):
+        """Drop the uploader's original-message pointer after Telegram reports
+        that the source message is permanently gone."""
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE files SET source_chat_id=NULL, "
+                "source_message_id=NULL, source_file_id=NULL "
+                "WHERE file_key=?",
+                (str(file_key),),
+            )
+            await db.commit()
+
+    async def clear_file_source_pointers(self, file_keys):
+        keys = [str(k) for k in (file_keys or []) if k]
+        if not keys:
+            return
+        placeholders = ",".join("?" for _ in keys)
+        async with self.connect() as db:
+            await db.execute(
+                f"UPDATE files SET source_chat_id=NULL, "
+                f"source_message_id=NULL, source_file_id=NULL "
+                f"WHERE file_key IN ({placeholders})",
+                keys,
+            )
+            await db.commit()
+
     async def reset_catalog_for_rescan(self):
         """Clear resource/catalog indexes only; preserve users, memberships, admins and settings."""
         async with self.connect() as db:

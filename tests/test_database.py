@@ -1000,3 +1000,19 @@ class SourcePointerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["source_chat_id"], 1001)
         self.assertEqual(row["source_message_id"], 77)
         self.assertEqual(row["source_file_id"], "BQAA-photo-id")
+
+    async def test_clear_source_pointer_after_original_deleted(self):
+        await self.db.add_file(
+            "k3", 1001, "c.mp4", "video", 111, 222,
+            source_chat_id=1001, source_message_id=99,
+            source_file_id="fid",
+        )
+        await self.db.clear_file_source_pointer("k3")
+        row = await self.db.get_file("k3")
+        self.assertIsNone(row["source_chat_id"])
+        self.assertIsNone(row["source_message_id"])
+        self.assertIsNone(row["source_file_id"])
+
+    async def test_clear_batch_pointers_ignores_empty(self):
+        # Must not raise on an empty list.
+        await self.db.clear_file_source_pointers([])
