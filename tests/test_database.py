@@ -919,3 +919,47 @@ class SearchIndexTests(unittest.IsolatedAsyncioTestCase):
         # Startup used to call db.rollback() on a failed CREATE EXTENSION; the
         # adapter lacked it, so the AttributeError killed the whole process.
         self.assertTrue(hasattr(PostgresCompat, "rollback"))
+
+
+class FailedAlbumTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db = Database(os.path.join(self.temp_dir.name, "album.db"))
+        await self.db.initialize()
+
+    async def asyncTearDown(self):
+        self.temp_dir.cleanup()
+
+    async def test_record_list_get_and_mark(self):
+        album_id = await self.db.record_failed_album(
+            1001, 2002, "mg-1", [11, 12, 13], "写真", "ClientConnectorError"
+        )
+        self.assertTrue(album_id)
+
+        rows = await self.db.list_failed_albums(1001)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["message_ids"], [11, 12, 13])
+        self.assertEqual(rows[0]["category"], "写真")
+        self.assertEqual(rows[0]["status"], "pending")
+
+        # Other users must not see this user's failed albums.
+        self.assertEqual(await self.db.list_failed_albums(9999), [])
+
+        got = await self.db.get_failed_album(album_id)
+        self.assertEqual(got["chat_id"], 2002)
+        self.assertEqual(got["media_group_id"], "mg-1")
+        self.assertEqual(got["error"], "ClientConnectorError")
+
+        await self.db.mark_failed_album_status(album_id, "retried")
+        self.assertEqual(await self.db.list_failed_albums(1001), [])
+        self.assertEqual(
+            (await self.db.get_failed_album(album_id))["status"], "retried"
+        )
+        self.assertIsNone(await self.db.get_failed_album("does-not-exist"))
+
+    async def test_empty_message_ids_are_safe(self):
+        album_id = await self.db.record_failed_album(
+            1001, 2002, "", [], "", "boom"
+        )
+        got = await self.db.get_failed_album(album_id)
+        self.assertEqual(got["message_ids"], [])

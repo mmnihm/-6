@@ -126,3 +126,151 @@ class NetworkRetryPolicyTests(unittest.TestCase):
 
     def test_backoff_is_capped(self):
         self.assertEqual(main.network_retry_delay("getMe", 5, 10), 2.0)
+
+
+class _FakeAlbumMessage:
+    def __init__(self, message_id, group_id):
+        self.id = message_id
+        self.media_group_id = group_id
+        self.chat = type("C", (), {"id": 2002})()
+
+
+class _FakeCallbackMessage:
+    def __init__(self):
+        self.markup_removed = False
+
+    async def edit_reply_markup(self, markup):
+        self.markup_removed = True
+
+
+class _FakeAlbumQuery:
+    def __init__(self, user_id, data, message=None):
+        self.from_user = type("U", (), {"id": user_id})()
+        self.data = data
+        self.message = message
+        self.answers = []
+
+    async def answer(self, text=None, show_alert=False):
+        self.answers.append((text, show_alert))
+
+
+class _FakeAlbumClient:
+    def __init__(self, messages):
+        self.messages = messages
+        self.calls = []
+
+    async def get_messages(self, chat_id, message_ids):
+        self.calls.append((chat_id, list(message_ids)))
+        return self.messages
+
+
+class _FakeFailedAlbumDB:
+    def __init__(self, row):
+        self.row = row
+        self.marked = []
+
+    async def get_failed_album(self, album_id):
+        return self.row
+
+    async def mark_failed_album_status(self, album_id, status, error=""):
+        self.marked.append((album_id, status))
+
+
+class AlbumRetryCallbackTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._db = main.db
+        self._is_admin = main.is_admin
+        self._spawn = main.spawn_background
+        self._categories = dict(main.pending_upload_categories)
+        main.pending_upload_categories.clear()
+        self.captured = {}
+
+        def fake_spawn(name, coro):
+            self.captured["name"] = name
+            self.captured["coro"] = coro
+            coro.close()
+
+        main.spawn_background = fake_spawn
+
+    def tearDown(self):
+        main.db = self._db
+        main.is_admin = self._is_admin
+        main.spawn_background = self._spawn
+        main.pending_upload_categories.clear()
+        main.pending_upload_categories.update(self._categories)
+
+    async def _run(self, user_id, row, messages, is_admin=False):
+        fake_db = _FakeFailedAlbumDB(row)
+        main.db = fake_db
+
+        async def fake_admin(uid):
+            return is_admin
+
+        main.is_admin = fake_admin
+        query = _FakeAlbumQuery(
+            user_id, "ar:abc123", _FakeCallbackMessage()
+        )
+        client = _FakeAlbumClient(messages)
+        await main.album_retry_callback(client, query)
+        return query, client, fake_db
+
+    async def test_owner_can_retry_and_messages_are_refetched(self):
+        row = {
+            "user_id": 1001, "chat_id": 2002, "media_group_id": "mg-1",
+            "message_ids": [11, 12], "category": "写真", "status": "pending",
+        }
+        messages = [
+            _FakeAlbumMessage(12, "mg-1"),
+            _FakeAlbumMessage(11, "mg-1"),
+        ]
+        query, client, fake_db = await self._run(1001, row, messages)
+
+        self.assertEqual(client.calls, [(2002, [11, 12])])
+        self.assertEqual(fake_db.marked, [("abc123", "retried")])
+        self.assertTrue(query.message.markup_removed)
+        self.assertIn("coro", self.captured)
+        # Category preselection is only injected for admins.
+        self.assertNotIn(1001, main.pending_upload_categories)
+
+    async def test_other_user_is_rejected(self):
+        row = {
+            "user_id": 1001, "chat_id": 2002, "media_group_id": "mg-1",
+            "message_ids": [11, 12], "category": "", "status": "pending",
+        }
+        query, client, fake_db = await self._run(
+            9999, row, [_FakeAlbumMessage(11, "mg-1")]
+        )
+        self.assertEqual(client.calls, [])
+        self.assertEqual(fake_db.marked, [])
+        self.assertTrue(any("只能重试自己" in text for text, _ in query.answers))
+
+    async def test_already_retried_is_rejected(self):
+        row = {
+            "user_id": 1001, "chat_id": 2002, "media_group_id": "mg-1",
+            "message_ids": [11, 12], "category": "", "status": "retried",
+        }
+        query, client, fake_db = await self._run(1001, row, [])
+        self.assertEqual(client.calls, [])
+        self.assertEqual(fake_db.marked, [])
+        self.assertTrue(any("已经在重试" in text for text, _ in query.answers))
+
+    async def test_missing_album_is_rejected(self):
+        fake_db = _FakeFailedAlbumDB(None)
+        main.db = fake_db
+
+        async def fake_admin(uid):
+            return False
+
+        main.is_admin = fake_admin
+        query = _FakeAlbumQuery(1001, "ar:gone")
+        await main.album_retry_callback(_FakeAlbumClient([]), query)
+        self.assertTrue(any("已过期" in text for text, _ in query.answers))
+
+    async def test_admin_retry_restores_folder_category(self):
+        row = {
+            "user_id": 1001, "chat_id": 2002, "media_group_id": "mg-1",
+            "message_ids": [11, 12], "category": "旅行", "status": "pending",
+        }
+        messages = [_FakeAlbumMessage(11, "mg-1"), _FakeAlbumMessage(12, "mg-1")]
+        await self._run(1001, row, messages, is_admin=True)
+        self.assertEqual(main.pending_upload_categories.get(1001), "旅行")

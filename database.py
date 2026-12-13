@@ -1,5 +1,6 @@
 import os
 import asyncio
+import json
 import logging
 import aiosqlite
 import re
@@ -496,6 +497,20 @@ class Database:
                 last_error TEXT NOT NULL DEFAULT '',
                 failed_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS failed_albums (
+                album_id TEXT PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                chat_id BIGINT NOT NULL,
+                media_group_id TEXT NOT NULL DEFAULT '',
+                message_ids TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_failed_albums_user
+                ON failed_albums(user_id, status);
             CREATE TABLE IF NOT EXISTS upload_batches (
                 owner_id BIGINT PRIMARY KEY,
                 category TEXT NOT NULL,
@@ -3038,6 +3053,75 @@ class Database:
                 "WHERE v.user_id=? ORDER BY v.created_at DESC LIMIT ?",
                 (int(user_id), int(limit)),
             )).fetchall()
+
+    async def record_failed_album(self, user_id, chat_id, media_group_id,
+                                  message_ids, category, error) -> str:
+        """Persist an album that failed before its files were copied.
+
+        The source messages stay in the user's private chat, so a one-click
+        retry can refetch them and run the normal ingestion pipeline.
+        """
+        album_id = secrets.token_urlsafe(12)
+        now = iso_now()
+        ids = [int(x) for x in (message_ids or [])]
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT INTO failed_albums"
+                "(album_id, user_id, chat_id, media_group_id, message_ids, "
+                "category, error, status, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,'pending',?,?)",
+                (
+                    album_id, int(user_id), int(chat_id),
+                    str(media_group_id or ""), json.dumps(ids),
+                    str(category or "")[:120], str(error or "")[:500],
+                    now, now,
+                ),
+            )
+            await db.commit()
+        return album_id
+
+    async def list_failed_albums(self, user_id, limit=10):
+        async with self.connect() as db:
+            rows = await (await db.execute(
+                "SELECT album_id, chat_id, media_group_id, message_ids, "
+                "category, error, status, created_at "
+                "FROM failed_albums WHERE user_id=? AND status='pending' "
+                "ORDER BY created_at DESC LIMIT ?",
+                (int(user_id), int(limit)),
+            )).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["message_ids"] = json.loads(item.get("message_ids") or "[]")
+            except (ValueError, TypeError):
+                item["message_ids"] = []
+            result.append(item)
+        return result
+
+    async def get_failed_album(self, album_id):
+        async with self.connect() as db:
+            row = await (await db.execute(
+                "SELECT * FROM failed_albums WHERE album_id=?",
+                (str(album_id),),
+            )).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        try:
+            item["message_ids"] = json.loads(item.get("message_ids") or "[]")
+        except (ValueError, TypeError):
+            item["message_ids"] = []
+        return item
+
+    async def mark_failed_album_status(self, album_id, status, error=""):
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE failed_albums SET status=?, error=?, updated_at=? "
+                "WHERE album_id=?",
+                (str(status), str(error or "")[:500], iso_now(), str(album_id)),
+            )
+            await db.commit()
 
     async def get_file_message_location(self, file_key):
         """Primary-channel message id for an entry, so its media can be previewed."""

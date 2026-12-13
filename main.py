@@ -3435,32 +3435,45 @@ async def start_handler(client, message):
             log.exception("Could not send /start error reply to user_id=%s", user.id)
 
 
-async def _flush_album_upload(client, key):
+async def _flush_album_upload(client, key, prefetched=None):
     # Telegram delivers album items as separate updates. Wait for the group to
     # settle, then ask Telegram for the complete media group instead of trusting
     # the locally received updates (which may still be incomplete).
-    await asyncio.sleep(2.0)
-    queued = list(pending_album_uploads.get(key, []))
-    if not queued:
-        return
-    queued.sort(key=lambda item: item.id)
-    anchor = queued[0]
-    try:
-        fetched = await client.get_media_group(
-            chat_id=anchor.chat.id,
-            message_id=anchor.id,
-        )
-    except Exception:
-        log.exception(
-            "Could not retrieve complete Telegram media group: chat=%s group=%s",
-            anchor.chat.id, key[2],
-        )
-        fetched = None
+    # A manual one-click retry already refetched the messages, so it skips both
+    # the settle delay and the second get_media_group round trip.
+    if prefetched is not None:
+        queued = sorted(prefetched, key=lambda item: item.id)
+        if len(queued) < 2:
+            return
+        anchor = queued[0]
+        fetched = queued
+    else:
+        await asyncio.sleep(2.0)
+        queued = list(pending_album_uploads.get(key, []))
+        if not queued:
+            return
+        queued.sort(key=lambda item: item.id)
+        anchor = queued[0]
+        try:
+            fetched = await client.get_media_group(
+                chat_id=anchor.chat.id,
+                message_id=anchor.id,
+            )
+        except Exception:
+            log.exception(
+                "Could not retrieve complete Telegram media group: chat=%s group=%s",
+                anchor.chat.id, key[2],
+            )
+            fetched = None
 
-    if not fetched or len(fetched) < 2 or any(
-        str(getattr(item, "media_group_id", "")) != str(key[2])
-        for item in fetched
-    ):
+    group_mismatch = (
+        not str(key[2]).startswith("retry-")
+        and any(
+            str(getattr(item, "media_group_id", "")) != str(key[2])
+            for item in fetched
+        )
+    )
+    if not fetched or len(fetched) < 2 or group_mismatch:
         pending_album_uploads.pop(key, None)
         if pending_album_uploads.get((key, "scheduled")) is asyncio.current_task():
             pending_album_uploads.pop((key, "scheduled"), None)
@@ -3533,6 +3546,10 @@ async def _flush_album_upload(client, key):
     saved = 0
     failed = 0
     backup_failed = 0
+    # Set only once the primary copy call starts. A failure before that point
+    # (channel validation, fingerprint prep) left nothing in the storage
+    # channel, so the album can be persisted and retried one-click.
+    primary_copy_started = False
     try:
         primary_channel_id, backup_channel_id = await get_storage_channels()
         if not primary_channel_id or not backup_channel_id or primary_channel_id == backup_channel_id:
@@ -3570,6 +3587,7 @@ async def _flush_album_upload(client, key):
             prepared_items.append((message, media_type, file_name, fingerprint, file_size))
 
         source_message_ids = [int(item[0].id) for item in prepared_items]
+        primary_copy_started = True
         primary_result = await telegram_bot_api("copyMessages", {
             "chat_id": primary_channel_id,
             "from_chat_id": int(messages[0].chat.id),
@@ -3666,17 +3684,111 @@ async def _flush_album_upload(client, key):
             user.id, f"相册（{len(messages)} 个）",
             "重复去重" if duplicate else "相册入库", exc,
         )
+        # Persist only failures before the primary copy started: those left
+        # nothing in the storage channel, so a one-click retry cannot double
+        # copy media. The source messages stay in the user's private chat.
+        album_retry_id = None
+        if not duplicate and not primary_copy_started and messages:
+            try:
+                source_user = messages[0].from_user
+                if source_user and source_user.id:
+                    retry_category = (
+                        category if "category" in locals() and category
+                        else parse_category(messages[0])
+                    )
+                    album_retry_id = await db.record_failed_album(
+                        source_user.id,
+                        messages[0].chat.id,
+                        getattr(messages[0], "media_group_id", "") or "",
+                        [m.id for m in messages],
+                        retry_category,
+                        exc,
+                    )
+            except Exception:
+                log.exception("Could not persist failed album for one-click retry")
+        retry_keyboard = None
+        if album_retry_id:
+            retry_keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🔄 重试这组相册",
+                    callback_data=f"ar:{album_retry_id}",
+                )
+            ]])
         if status is not None:
             try:
-                if "相册中存在已入库的重复文件" in str(exc):
+                if duplicate:
                     # Duplicate album: skip silently; do not expose internal dedupe details to users.
                     await status.delete()
                 else:
                     await status.edit_text(
-                        "❌ 相册处理失败，本组未能完整入库。请稍后重试或联系管理员。"
+                        "❌ 相册处理失败，本组未能完整入库。可点下方按钮重试，或重新发送整组相册。",
+                        reply_markup=retry_keyboard,
                     )
             except Exception:
                 log.exception("Could not report album upload failure")
+        elif album_retry_id and not duplicate:
+            try:
+                await messages[0].reply_text(
+                    "❌ 相册处理失败，本组未能完整入库。可点下方按钮直接重试。",
+                    reply_markup=retry_keyboard,
+                )
+            except Exception:
+                log.exception("Could not send album retry card")
+
+
+@app.on_callback_query(filters.regex(r"^ar:"))
+async def album_retry_callback(client, query):
+    """Re-run an album that failed before any channel copy happened."""
+    user = query.from_user
+    if not user:
+        await query.answer("无法识别用户", show_alert=True)
+        return
+    album_id = query.data.split(":", 1)[1] if ":" in query.data else ""
+    row = await db.get_failed_album(album_id)
+    if not row:
+        await query.answer("这条失败记录已过期，请重新发送相册", show_alert=True)
+        return
+    if int(row["user_id"]) != user.id and not await is_admin(user.id):
+        await query.answer("只能重试自己上传的相册", show_alert=True)
+        return
+    if row.get("status") != "pending":
+        await query.answer("这组相册已经在重试或已完成", show_alert=True)
+        return
+    message_ids = row.get("message_ids") or []
+    if len(message_ids) < 2:
+        await query.answer("原相册消息不完整，请重新发送", show_alert=True)
+        return
+    await query.answer("正在重新入库…")
+    try:
+        await query.message.edit_reply_markup(None)
+    except Exception:
+        pass
+    try:
+        fresh = await client.get_messages(
+            int(row["chat_id"]), message_ids=message_ids
+        )
+    except Exception:
+        log.exception("Album retry: could not fetch source messages")
+        await query.answer("读取原相册失败，请稍后再试或重新发送", show_alert=True)
+        return
+    fresh = [m for m in (fresh or []) if m is not None]
+    if len(fresh) < 2:
+        await query.answer("原相册已不可读取，请重新发送整组", show_alert=True)
+        return
+    fresh.sort(key=lambda item: item.id)
+    category = str(row.get("category") or "")
+    if category and await is_admin(user.id):
+        pending_upload_categories[user.id] = category
+    group_id = (
+        str(row.get("media_group_id") or "")
+        or str(getattr(fresh[0], "media_group_id", "") or "")
+    )
+    retry_key = (user.id, int(row["chat_id"]), group_id or f"retry-{album_id}")
+    await db.mark_failed_album_status(album_id, "retried")
+    spawn_background(
+        f"album-retry-{album_id}",
+        _flush_album_upload(client, retry_key, prefetched=fresh),
+    )
 
 
 
