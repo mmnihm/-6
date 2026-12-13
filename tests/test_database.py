@@ -963,3 +963,40 @@ class FailedAlbumTests(unittest.IsolatedAsyncioTestCase):
         )
         got = await self.db.get_failed_album(album_id)
         self.assertEqual(got["message_ids"], [])
+
+
+class SourcePointerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db = Database(os.path.join(self.temp_dir.name, "src.db"))
+        await self.db.initialize()
+
+    async def asyncTearDown(self):
+        self.temp_dir.cleanup()
+
+    async def test_add_file_stores_original_upload_pointer(self):
+        await self.db.add_file(
+            "k1", 1001, "a.pdf", "document", 111, 222,
+            category="目录", source_fingerprint="upload:abc",
+            source_chat_id=1001, source_message_id=99,
+            source_file_id="BQAA-file-id",
+        )
+        row = await self.db.get_file("k1")
+        self.assertEqual(row["source_chat_id"], 1001)
+        self.assertEqual(row["source_message_id"], 99)
+        self.assertEqual(row["source_file_id"], "BQAA-file-id")
+
+    async def test_admin_batch_publish_carries_source_pointer(self):
+        await self.db.start_upload_batch(1001, "旅行")
+        await self.db.stage_upload_batch_item(
+            "k2", 1001, "b.jpg", "photo", "旅行",
+            -100, 11, -101, 22, "upload:xyz", 10,
+            source_chat_id=1001, source_message_id=77,
+            source_file_id="BQAA-photo-id",
+        )
+        result = await self.db.publish_upload_batch(1001)
+        self.assertEqual(result["published"], 1)
+        row = await self.db.get_file("k2")
+        self.assertEqual(row["source_chat_id"], 1001)
+        self.assertEqual(row["source_message_id"], 77)
+        self.assertEqual(row["source_file_id"], "BQAA-photo-id")

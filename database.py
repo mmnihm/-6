@@ -362,6 +362,9 @@ class Database:
                 backup_message_id BIGINT NOT NULL,
                 created_at TEXT NOT NULL,
                 source_fingerprint TEXT,
+                source_chat_id BIGINT,
+                source_message_id BIGINT,
+                source_file_id TEXT,
                 album_group_id TEXT,
                 album_position BIGINT NOT NULL DEFAULT 0,
                 media_kind TEXT NOT NULL DEFAULT ''
@@ -527,6 +530,9 @@ class Database:
                 backup_channel_id BIGINT NOT NULL,
                 backup_message_id BIGINT NOT NULL,
                 source_fingerprint TEXT,
+                source_chat_id BIGINT,
+                source_message_id BIGINT,
+                source_file_id TEXT,
                 file_size BIGINT NOT NULL DEFAULT 0,
                 backup_error TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
@@ -564,6 +570,15 @@ class Database:
                 await db.execute(
                     "ALTER TABLE files ADD COLUMN media_kind TEXT NOT NULL DEFAULT ''"
                 )
+            for column, definition in (
+                ("source_chat_id", "BIGINT"),
+                ("source_message_id", "BIGINT"),
+                ("source_file_id", "TEXT"),
+            ):
+                if column not in column_names:
+                    await db.execute(
+                        f"ALTER TABLE files ADD COLUMN {column} {definition}"
+                    )
             setting_columns = await (await db.execute(
                 "SELECT column_name AS name FROM information_schema.columns "
                 "WHERE table_schema=current_schema() AND table_name='settings'"
@@ -601,6 +616,15 @@ class Database:
                 await db.execute("ALTER TABLE upload_batch_items ADD COLUMN album_position BIGINT NOT NULL DEFAULT 0")
             if "upload_dedupe_key" not in batch_column_names:
                 await db.execute("ALTER TABLE upload_batch_items ADD COLUMN upload_dedupe_key TEXT")
+            for column, definition in (
+                ("source_chat_id", "BIGINT"),
+                ("source_message_id", "BIGINT"),
+                ("source_file_id", "TEXT"),
+            ):
+                if column not in batch_column_names:
+                    await db.execute(
+                        f"ALTER TABLE upload_batch_items ADD COLUMN {column} {definition}"
+                    )
             await db.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_upload_batch_dedupe_key "
                 "ON upload_batch_items(upload_dedupe_key) WHERE upload_dedupe_key IS NOT NULL"
@@ -1169,20 +1193,26 @@ class Database:
         primary_channel_id, primary_id, backup_channel_id, backup_id,
         source_fingerprint=None, file_size=0, backup_error="",
         album_group_id=None, album_position=0,
+        source_chat_id=None, source_message_id=None, source_file_id=None,
     ):
         async with self.connect() as db:
             cur = await db.execute("""
                 INSERT OR IGNORE INTO upload_batch_items(
                     file_key, owner_id, file_name, media_type, category,
                     primary_channel_id, primary_message_id, backup_channel_id,
-                    backup_message_id, source_fingerprint, file_size,
-                    backup_error, created_at, album_group_id, album_position,
-                    upload_dedupe_key
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    backup_message_id, source_fingerprint,
+                    source_chat_id, source_message_id, source_file_id,
+                    file_size, backup_error, created_at, album_group_id,
+                    album_position, upload_dedupe_key
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 key, int(owner_id), str(file_name), str(media_type), str(category),
                 int(primary_channel_id), int(primary_id), int(backup_channel_id),
-                int(backup_id or 0), source_fingerprint, max(0, int(file_size or 0)),
+                int(backup_id or 0), source_fingerprint,
+                int(source_chat_id) if source_chat_id else None,
+                int(source_message_id) if source_message_id else None,
+                str(source_file_id) if source_file_id else None,
+                max(0, int(file_size or 0)),
                 str(backup_error or "")[:500], iso_now(),
                 str(album_group_id) if album_group_id else None,
                 max(0, int(album_position or 0)),
@@ -1211,14 +1241,17 @@ class Database:
                     INSERT OR IGNORE INTO files(
                         file_key, owner_id, file_name, media_type, category,
                         primary_message_id, backup_message_id, created_at,
-                        source_fingerprint, file_size, album_group_id, album_position,
-                        media_kind
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        source_fingerprint, source_chat_id, source_message_id,
+                        source_file_id, file_size, album_group_id,
+                        album_position, media_kind
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     item["file_key"], item["owner_id"], item["file_name"],
                     item["media_type"], item["category"], item["primary_message_id"],
                     item["backup_message_id"], item["created_at"],
-                    item["source_fingerprint"], item["file_size"],
+                    item["source_fingerprint"],
+                    item["source_chat_id"], item["source_message_id"],
+                    item["source_file_id"], item["file_size"],
                     item["album_group_id"], item["album_position"],
                     media_kind_of(item["media_type"], item["file_name"]),
                 ))
@@ -1254,19 +1287,25 @@ class Database:
                        primary_id, backup_id, category="未分类",
                        source_fingerprint=None, file_size=0, created_at=None,
                         album_group_id=None, album_position=0,
-                       refresh_stats=True):
+                       refresh_stats=True, source_chat_id=None,
+                       source_message_id=None, source_file_id=None):
         async with self.connect() as db:
             cur = await db.execute("""
                 INSERT OR IGNORE INTO files(
                     file_key, owner_id, file_name, media_type, category,
                     primary_message_id, backup_message_id, created_at,
-                    source_fingerprint, file_size, album_group_id, album_position,
+                    source_fingerprint, source_chat_id, source_message_id,
+                    source_file_id, file_size, album_group_id, album_position,
                     media_kind
                 )
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (key, owner_id, file_name, media_type, category,
                   primary_id, backup_id, created_at or iso_now(),
-                  source_fingerprint, max(0, int(file_size or 0)),
+                  source_fingerprint,
+                  int(source_chat_id) if source_chat_id else None,
+                  int(source_message_id) if source_message_id else None,
+                  str(source_file_id) if source_file_id else None,
+                  max(0, int(file_size or 0)),
                   str(album_group_id) if album_group_id else None,
                   max(0, int(album_position or 0)),
                   media_kind_of(media_type, file_name)))

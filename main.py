@@ -1915,6 +1915,25 @@ def media_details(message):
     return None, None, None
 
 
+def extract_source_file_id(message, media_type):
+    """Best-effort Telegram file_id of the original upload message.
+
+    Stored for diagnostics and possible direct getFile fallback. Delivery
+    itself uses the original chat/message pair with copyMessage, which is
+    server-side, supports large files and keeps the watermark caption.
+    """
+    try:
+        if media_type == "photo":
+            sizes = getattr(message, "photo", None) or []
+            if sizes:
+                return getattr(sizes[-1], "file_id", None)
+            return None
+        media = getattr(message, media_type, None)
+        return getattr(media, "file_id", None) if media else None
+    except Exception:
+        return None
+
+
 def share_url(key: str) -> str:
     if not BOT_USERNAME:
         raise RuntimeError("Bot username is not initialized")
@@ -2824,26 +2843,48 @@ def humanize_delivery_error(exc):
 DELIVERY_MAX_ATTEMPTS = 3
 
 
-async def send_catalog_file(client, user_id, file_key, return_message_id=False,
-                            record=None, storage=None, settings=None,
-                            defer_side_effects=False, watermark=None):
-    record = record if record is not None else await db.get_file(file_key)
-    if not record:
-        return (False, "文件不存在或已被移除。", None) if return_message_id else (False, "文件不存在或已被移除。")
+def _record_value(record, key, default=None):
+    if record is None:
+        return default
+    try:
+        value = record[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return value if value is not None else default
 
-    fingerprint = str(record["source_fingerprint"] or "")
-    if storage is None:
-        storage = await get_storage_channels()
-    primary_channel_id, backup_channel_id = storage
-    copied_message_id = None
-    primary_message_id = int(record["primary_message_id"] or 0)
-    backup_message_id = int(record["backup_message_id"] or 0)
+
+def _record_int(record, key):
+    try:
+        return int(_record_value(record, key, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def build_file_delivery_candidates(record, primary_channel_id, backup_channel_id):
+    """Ordered copyMessage sources for one catalog file.
+
+    Product order: the uploader's original private-chat message first (when
+    stored), then the primary storage channel, the backup channel, and finally
+    a legacy Cangku original pointer. The original message is a server-side
+    copy, so it keeps the watermark caption and has no 20MB download limit.
+    """
+    candidates = []
+    if not record:
+        return candidates
+
+    fingerprint = str(_record_value(record, "source_fingerprint", "") or "")
+    primary_message_id = _record_int(record, "primary_message_id")
+    backup_message_id = _record_int(record, "backup_message_id")
+    source_chat_id = _record_int(record, "source_chat_id")
+    source_message_id = _record_int(record, "source_message_id")
+
+    if source_chat_id and source_message_id:
+        candidates.append(("uploader", source_chat_id, source_message_id))
 
     # Legacy directory imports stored the original Cangku message ID in
     # primary_message_id even though it does not belong to the currently-bound
     # primary storage channel. Detect that legacy shape and never pair the
     # original message ID with the new primary channel ID.
-    candidates = []
     cangku_source = None
     if fingerprint.startswith("cangku:"):
         parts = fingerprint.split(":", 2)
@@ -2861,6 +2902,23 @@ async def send_catalog_file(client, user_id, file_key, return_message_id=False,
         candidates.append(("backup", int(backup_channel_id), backup_message_id))
     if cangku_source:
         candidates.append(("original", cangku_source[0], cangku_source[1]))
+    return candidates
+
+
+async def send_catalog_file(client, user_id, file_key, return_message_id=False,
+                            record=None, storage=None, settings=None,
+                            defer_side_effects=False, watermark=None):
+    record = record if record is not None else await db.get_file(file_key)
+    if not record:
+        return (False, "文件不存在或已被移除。", None) if return_message_id else (False, "文件不存在或已被移除。")
+
+    if storage is None:
+        storage = await get_storage_channels()
+    primary_channel_id, backup_channel_id = storage
+    copied_message_id = None
+    candidates = build_file_delivery_candidates(
+        record, primary_channel_id, backup_channel_id
+    )
 
     if not candidates:
         reason = "这条资源还没存到可转发的位置，请联系管理员补充资源。"
@@ -3022,32 +3080,13 @@ async def send_catalog_batch(
         record = records_by_key.get(item["file_key"])
         source_chat_id = source_message_id = None
         if record:
-            fingerprint = str(record["source_fingerprint"] or "")
-            primary_id = int(record["primary_message_id"] or 0)
-            backup_id = int(record["backup_message_id"] or 0)
-            # A legacy Cangku import may have its original source message ID
-            # in primary_message_id. Never pair that ID with the newly-bound
-            # primary storage channel unless it is a genuine primary copy.
-            legacy_source = None
-            if fingerprint.startswith("cangku:"):
-                parts = fingerprint.split(":", 2)
-                if len(parts) == 3:
-                    try:
-                        legacy_source = (int(parts[1]), int(parts[2]))
-                    except ValueError:
-                        legacy_source = None
-            legacy_pointer = bool(legacy_source and primary_id == legacy_source[1])
-            if primary_channel_id and primary_id > 0 and not legacy_pointer:
-                source_chat_id = int(primary_channel_id)
-                source_message_id = primary_id
-            elif backup_channel_id and backup_id > 0:
-                source_chat_id = int(backup_channel_id)
-                source_message_id = backup_id
-            elif fingerprint.startswith("cangku:"):
-                parts = fingerprint.split(":", 2)
-                if len(parts) == 3:
-                    source_chat_id = int(parts[1])
-                    source_message_id = int(parts[2])
+            # Audit metadata records the first source that will be tried;
+            # send_catalog_file independently walks the full ordered list.
+            candidates = build_file_delivery_candidates(
+                record, primary_channel_id, backup_channel_id
+            )
+            if candidates:
+                _, source_chat_id, source_message_id = candidates[0]
         prepared.append((index, item, record, source_chat_id, source_message_id))
 
     # Only files carrying the same stored Telegram album ID are sent together.
@@ -3151,6 +3190,23 @@ async def send_catalog_batch(
         if is_album and str(unit[0][1]["album_group_id"]) not in invalid_album_groups:
             album_records = [entry[2] for entry in unit]
             album_candidates = []
+            # The uploader's original private-chat album is tried first.
+            uploader_chat_ids = {
+                _record_int(row, "source_chat_id") for row in album_records
+            }
+            if (
+                len(uploader_chat_ids) == 1
+                and next(iter(uploader_chat_ids)) > 0
+                and all(
+                    _record_int(row, "source_message_id") > 0
+                    for row in album_records
+                )
+            ):
+                album_candidates.append((
+                    "uploader",
+                    next(iter(uploader_chat_ids)),
+                    [_record_int(row, "source_message_id") for row in album_records],
+                ))
             if primary_channel_id and all(
                 row
                 and int(row["primary_message_id"] or 0) > 0
@@ -3636,11 +3692,15 @@ async def _flush_album_upload(client, key, prefetched=None):
                 f"{type(backup_error).__name__}: {str(backup_error)[:400]}"
                 if backup_error else ""
             )
+            source_chat_id = int(message.chat.id) if getattr(message, "chat", None) else None
+            source_message_id = int(message.id)
+            source_file_id = extract_source_file_id(message, media_type)
             staged_rows.append((
                 key_file, user.id, file_name, media_type, category,
                 primary_channel_id, primary_ids[position],
                 backup_channel_id, backup_ids[position],
                 fingerprint, file_size, error_text, album_group_id, position,
+                source_chat_id, source_message_id, source_file_id,
             ))
 
         # Keep the existing per-message file records for compatibility with
@@ -3648,18 +3708,25 @@ async def _flush_album_upload(client, key, prefetched=None):
         for row in staged_rows:
             (key_file, owner_id, file_name, media_type, category,
              p_channel, p_id, b_channel, b_id, fingerprint, file_size,
-             error_text, group_id, position) = row
+             error_text, group_id, position,
+             source_chat_id, source_message_id, source_file_id) = row
             if is_admin_batch:
                 inserted = await db.stage_upload_batch_item(
                     key_file, owner_id, file_name, media_type, category,
                     p_channel, p_id, b_channel, b_id, fingerprint, file_size,
                     error_text, group_id, position,
+                    source_chat_id=source_chat_id,
+                    source_message_id=source_message_id,
+                    source_file_id=source_file_id,
                 )
             else:
                 inserted = await db.add_file(
                     key_file, owner_id, file_name, media_type,
                     p_id, b_id, category, fingerprint, file_size,
                     album_group_id=group_id, album_position=position,
+                    source_chat_id=source_chat_id,
+                    source_message_id=source_message_id,
+                    source_file_id=source_file_id,
                 )
             if inserted:
                 saved += 1
@@ -5056,18 +5123,27 @@ async def _upload_single_handler(client, message):
         key = secrets.token_urlsafe(9).replace("-", "").replace("_", "")
         media_object = getattr(message, media_type, None)
         file_size = int(getattr(media_object, "file_size", 0) or 0)
+        source_chat_id = int(message.chat.id) if getattr(message, "chat", None) else None
+        source_message_id = int(message.id)
+        source_file_id = extract_source_file_id(message, media_type)
         if await is_admin(user.id) and selected_category:
             inserted = await db.stage_upload_batch_item(
                 key, user.id, file_name, media_type, category,
                 primary_channel_id, primary_id, backup_channel_id, backup_id,
                 source_fingerprint, file_size,
                 f"{type(backup_error).__name__}: {str(backup_error)[:400]}" if backup_error else "",
+                source_chat_id=source_chat_id,
+                source_message_id=source_message_id,
+                source_file_id=source_file_id,
             )
         else:
             inserted = await db.add_file(
                 key, user.id, file_name, media_type,
                 primary_id, backup_id, category, source_fingerprint,
                 file_size=file_size,
+                source_chat_id=source_chat_id,
+                source_message_id=source_message_id,
+                source_file_id=source_file_id,
             )
         if inserted and not (await is_admin(user.id) and selected_category):
             category_catalog_cache["expires_at"] = 0

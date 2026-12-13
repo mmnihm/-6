@@ -274,3 +274,54 @@ class AlbumRetryCallbackTests(unittest.IsolatedAsyncioTestCase):
         messages = [_FakeAlbumMessage(11, "mg-1"), _FakeAlbumMessage(12, "mg-1")]
         await self._run(1001, row, messages, is_admin=True)
         self.assertEqual(main.pending_upload_categories.get(1001), "旅行")
+
+
+class DeliveryCandidateOrderTests(unittest.TestCase):
+    def _record(self, **overrides):
+        record = {
+            "source_fingerprint": "",
+            "primary_message_id": 10,
+            "backup_message_id": 20,
+            "source_chat_id": 0,
+            "source_message_id": 0,
+        }
+        record.update(overrides)
+        return record
+
+    def test_uploader_original_is_tried_first(self):
+        record = self._record(source_chat_id=1001, source_message_id=55)
+        candidates = main.build_file_delivery_candidates(record, -100, -101)
+        self.assertEqual(
+            [name for name, _, _ in candidates],
+            ["uploader", "primary", "backup"],
+        )
+        self.assertEqual(candidates[0][1:], (1001, 55))
+
+    def test_channels_are_used_when_no_original_pointer(self):
+        candidates = main.build_file_delivery_candidates(
+            self._record(), -100, -101
+        )
+        self.assertEqual(
+            [name for name, _, _ in candidates], ["primary", "backup"]
+        )
+
+    def test_legacy_cangku_primary_is_skipped_but_original_kept(self):
+        record = self._record(
+            source_fingerprint="cangku:-100999:777",
+            primary_message_id=777,
+            backup_message_id=0,
+        )
+        candidates = main.build_file_delivery_candidates(record, -100, -101)
+        self.assertEqual([name for name, _, _ in candidates], ["original"])
+        self.assertEqual(candidates[0][1:], (-100999, 777))
+
+    def test_missing_record_returns_empty(self):
+        self.assertEqual(
+            main.build_file_delivery_candidates(None, -100, -101), []
+        )
+
+    def test_garbage_values_do_not_raise(self):
+        record = {"primary_message_id": "abc", "source_chat_id": None}
+        self.assertEqual(
+            main.build_file_delivery_candidates(record, None, None), []
+        )
