@@ -108,3 +108,21 @@ class RuntimeCachePruneTests(unittest.TestCase):
         main._prune_runtime_caches(now=100.0)
         self.assertEqual(len(main.captcha_callback_locks), 1)
         self.assertIn(0, main.captcha_callback_locks)
+
+
+class NetworkRetryPolicyTests(unittest.TestCase):
+    def test_readonly_get_calls_backoff_until_exhausted(self):
+        # getChat/getMe/getChatMember are safe to retry on a connection reset.
+        self.assertEqual(main.network_retry_delay("getChat", 0, 3), 0.5)
+        self.assertEqual(main.network_retry_delay("getChat", 1, 3), 1.0)
+        self.assertIsNone(main.network_retry_delay("getChat", 2, 3))
+
+    def test_writes_are_not_retried_on_connection_errors(self):
+        # A lost response to copyMessage could have succeeded server-side;
+        # blind retries would duplicate media in the storage channel.
+        self.assertIsNone(main.network_retry_delay("copyMessages", 0, 6))
+        self.assertIsNone(main.network_retry_delay("sendMessage", 0, 6))
+        self.assertIsNone(main.network_retry_delay("editMessageText", 0, 6))
+
+    def test_backoff_is_capped(self):
+        self.assertEqual(main.network_retry_delay("getMe", 5, 10), 2.0)

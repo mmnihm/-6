@@ -766,18 +766,20 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         from datetime import timedelta
         from database import utc_now
         now = utc_now()
+        # (first_seen, last_seen). 1002 is active within 24h but registered
+        # earlier, so "new today" must not count it regardless of run hour.
         rows = {
-            1001: now - timedelta(minutes=5),        # active today
-            1002: now - timedelta(hours=20),        # still inside 24h
-            1003: now - timedelta(days=3),          # inside 7d only
-            1004: now - timedelta(days=20),         # inside 30d only
-            1005: now - timedelta(days=90),         # inactive
+            1001: (now - timedelta(minutes=5), now - timedelta(minutes=5)),
+            1002: (now - timedelta(days=2), now - timedelta(hours=20)),
+            1003: (now - timedelta(days=3), now - timedelta(days=3)),
+            1004: (now - timedelta(days=20), now - timedelta(days=20)),
+            1005: (now - timedelta(days=90), now - timedelta(days=90)),
         }
         async with self.db.connect() as conn:
-            for user_id, seen in rows.items():
+            for user_id, (first_seen, last_seen) in rows.items():
                 await conn.execute(
                     "INSERT INTO users(user_id, first_seen, last_seen) VALUES(?, ?, ?)",
-                    (user_id, seen.isoformat(), seen.isoformat()),
+                    (user_id, first_seen.isoformat(), last_seen.isoformat()),
                 )
             # One user registered today but has not been seen since yesterday.
             await conn.execute(

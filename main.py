@@ -1016,6 +1016,21 @@ async def wait_telegram_send_slot(weight: int = 1):
         raise TelegramFloodWait("send", exc.retry_after) from None
 
 
+def network_retry_delay(method: str, attempt: int, max_attempts: int):
+    """Backoff before retrying a connection-level failure, or None to give up.
+
+    Only read-only ``get*`` calls are retried: a lost response to a copy/send
+    could have succeeded server-side, and a blind retry would duplicate media
+    in the storage channel. A transient ClientConnectorError on getChat used
+    to fail a whole album before any file was copied.
+    """
+    if not method.startswith("get"):
+        return None
+    if attempt >= max_attempts - 1:
+        return None
+    return min(2.0, 0.5 * (2 ** attempt))
+
+
 async def telegram_bot_api(method: str, payload: dict, timeout=None):
     """Call Telegram Bot API directly, retrying rate-limited media transfers safely."""
     url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/{method}"
@@ -1033,12 +1048,22 @@ async def telegram_bot_api(method: str, payload: dict, timeout=None):
     retry_copy = method in ("copyMessage", "copyMessages", "forwardMessage", "forwardMessages")
     # Any send or edit can be rate limited; short waits are cheap to retry inline.
     retryable = retry_copy or method.startswith(("send", "copy", "forward", "editMessage"))
-    max_attempts = 6 if retryable else 1
+    # Read-only calls also survive a brief network blip (DNS, proxy reset).
+    is_readonly = method.startswith("get")
+    max_attempts = 6 if retryable else (3 if is_readonly else 1)
     for attempt in range(max_attempts):
         try:
             async with session.post(url, json=payload, timeout=timeout) as response:
                 data = await response.json(content_type=None)
         except Exception as exc:
+            delay = network_retry_delay(method, attempt, max_attempts)
+            if delay is not None:
+                log.warning(
+                    "Telegram %s network error (%s); retrying in %.1fs (attempt %s/%s)",
+                    method, type(exc).__name__, delay, attempt + 1, max_attempts,
+                )
+                await asyncio.sleep(delay)
+                continue
             # Do not include the request URL: it contains the bot token.
             raise RuntimeError(
                 f"Telegram {method} network error: {type(exc).__name__}"
