@@ -16,3 +16,6 @@ services:
     volumes:
       - ./data:/app/data
     init: true
+    # 2G 内存机器上必须限额：单个容器越界只杀自己，不拖死整机
+    mem_limit: 400m
+    memswap_limit: 500m
