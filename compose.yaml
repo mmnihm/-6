@@ -16,6 +16,7 @@ services:
     volumes:
       - ./data:/app/data
     init: true
-    # 2G 内存机器上必须限额：单个容器越界只杀自己，不拖死整机
-    mem_limit: 400m
-    memswap_limit: 500m
+    # 宿主机已升级内存（原 2G 时的 400m/500m 限额已按需求解除）
+    # 如需重新限流，恢复下面两行即可
+    # mem_limit: 400m
+    # memswap_limit: 500m
